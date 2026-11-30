@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchMe, fetchSettings, fetchTracks, fetchTrackAudio, updateSettings, type Track } from '../api';
+import {
+  fetchMe,
+  fetchSettings,
+  fetchTracks,
+  fetchTrackAudio,
+  postMixSession,
+  updateSettings,
+  type Track,
+} from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { AudioEngine } from '../audio/engine';
 import { EFFECTS, isEffect, type Effect } from '../audio/effects';
 import type { DeckInfo } from '../audio/deck';
 import { DEFAULT_CONTROL_STATE, type ControlState } from '../control/types';
+import { MixSessionTracker } from '../control/mixSession';
 import { LatencyTracker, type LatencySnapshot } from '../metrics/latency';
 import { HandTracker } from '../tracking/handTracker';
 import {
@@ -65,6 +74,14 @@ export default function DjSpike() {
   const handsRef = useRef<HandSample[]>([]);
   const gesturesActiveRef = useRef(false);
 
+  // Journal logging. Which track id each deck actually holds (set once loaded),
+  // and the session bookkeeping itself. tokenRef lets the unmount/pagehide
+  // handlers post without re-subscribing every time the token changes.
+  const loadedIdsRef = useRef<Record<DeckId, string | null>>({ A: null, B: null });
+  const sessionRef = useRef(new MixSessionTracker());
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
+
   // One filter per parameter: they move independently and must not share state.
   const filtersRef = useRef({
     crossfade: new OneEuroFilter(),
@@ -100,6 +117,16 @@ export default function DjSpike() {
     }
     return engineRef.current;
   };
+
+  /** End the current mix session, if any, and post it to the journal. */
+  const flushSession = useCallback((keepalive = false) => {
+    const payload = sessionRef.current.end(effectRef.current, Date.now());
+    const t = tokenRef.current;
+    if (!payload || !t) return;
+    postMixSession(t, payload, { keepalive }).catch((error) => {
+      console.error('Could not save mix session', error);
+    });
+  }, []);
 
   const selectEffect = useCallback((next: Effect) => {
     effectRef.current = next;
@@ -140,8 +167,18 @@ export default function DjSpike() {
       setHands(handsRef.current);
       const e = engineRef.current;
       if (e) {
-        setDeckA(e.deckA.info);
-        setDeckB(e.deckB.info);
+        const a = e.deckA.info;
+        const b = e.deckB.info;
+        setDeckA(a);
+        setDeckB(b);
+        sessionRef.current.observe(
+          {
+            trackAId: loadedIdsRef.current.A,
+            trackBId: loadedIdsRef.current.B,
+            playing: a.playing || b.playing,
+          },
+          Date.now(),
+        );
         setSnapshot(latencyRef.current.snapshot(e.outputLatencyMs));
       }
       if (handsRef.current.length > 0 || e?.deckA.info.playing || e?.deckB.info.playing) {
@@ -273,11 +310,17 @@ export default function DjSpike() {
     // Re-apply on first load: a fresh graph sits at default gains until told
     // otherwise, which would ignore wherever the crossfader already is.
     e.apply(controlRef.current);
+    // A different track on either deck ends the mix that was running.
+    if (loadedIdsRef.current[which] !== track.id) {
+      flushSession();
+      loadedIdsRef.current[which] = null;
+    }
     setSelected((prev) => ({ ...prev, [which]: track.id }));
     setLoadingDeck((prev) => ({ ...prev, [which]: true }));
     try {
       const bytes = await fetchTrackAudio(track);
       await (which === 'A' ? e.deckA : e.deckB).load(bytes, track.title);
+      loadedIdsRef.current[which] = track.id;
       setStatus('');
     } catch (error) {
       console.error(error);
@@ -285,7 +328,7 @@ export default function DjSpike() {
     } finally {
       setLoadingDeck((prev) => ({ ...prev, [which]: false }));
     }
-  }, []);
+  }, [flushSession]);
 
   const toggleDeck = useCallback(async (which: DeckId) => {
     const e = engine();
@@ -293,12 +336,22 @@ export default function DjSpike() {
     (which === 'A' ? e.deckA : e.deckB).toggle();
   }, []);
 
+  // Closing the tab or navigating off the site. keepalive lets the POST outlive
+  // the page. pagehide (not unload) also fires for bfcache and on mobile.
+  useEffect(() => {
+    const onPageHide = () => flushSession(true);
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [flushSession]);
+
   useEffect(() => {
     return () => {
+      // Leaving /mix within the app.
+      flushSession(true);
       trackerRef.current?.close();
       void engineRef.current?.close();
     };
-  }, []);
+  }, [flushSession]);
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-8">
