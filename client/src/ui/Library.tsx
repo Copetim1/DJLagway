@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { deleteTrack, fetchTracks, uploadTrack, type Track } from '../api';
 
-const ACCEPTED_EXTENSIONS = ['.mp3', '.wav', '.ogg', '.m4a', '.flac', '.aac'];
+// Backend accepts MP3/WAV only (see src/lib/uploads.ts), so match that here.
+const ACCEPTED_EXTENSIONS = ['.mp3', '.wav'];
 
 /** Accept anything the browser tags as audio, plus a known audio extension as a fallback. */
 function isAudioFile(file: File): boolean {
@@ -103,7 +104,7 @@ export function Library() {
         <input
           ref={fileInputRef}
           type="file"
-          accept="audio/*"
+          accept=".mp3,.wav,audio/mpeg,audio/wav"
           onChange={(e) => onPickFile(e.target.files?.[0] ?? null)}
           className="text-sm"
         />
