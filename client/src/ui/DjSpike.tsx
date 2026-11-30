@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchMe, fetchSettings, fetchTracks, fetchTrackAudio, updateSettings, type Track } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { AudioEngine } from '../audio/engine';
+import { EFFECTS, isEffect, type Effect } from '../audio/effects';
 import type { DeckInfo } from '../audio/deck';
 import { DEFAULT_CONTROL_STATE, type ControlState } from '../control/types';
 import { LatencyTracker, type LatencySnapshot } from '../metrics/latency';
@@ -21,12 +22,6 @@ import { MixControls /* , TrackingSettings: hidden until next sprint */ } from '
 
 type DeckId = 'A' | 'B';
 
-// Andrew owns the engine's audio-side effect switching. The picker calls
-// engine.setEffect(effect) when that method exists, and otherwise no-ops; either
-// way the chosen effect is persisted to /settings.
-type Effect = 'lowpass' | 'highpass' | 'echo';
-type EffectCapableEngine = AudioEngine & { setEffect?: (effect: Effect) => void };
-
 const EMPTY_DECK: DeckInfo = {
   name: '',
   duration: 0,
@@ -44,8 +39,6 @@ const EMPTY_SNAPSHOT: LatencySnapshot = {
   outputLatencyMs: 0,
   pipelineMeasurable: false,
 };
-
-const EFFECT_OPTIONS: Effect[] = ['lowpass', 'highpass', 'echo'];
 
 /** UI refresh rate. Display is decoupled from the control path on purpose. */
 const UI_TICK_MS = 50;
@@ -97,11 +90,22 @@ export default function DjSpike() {
   // Effect picker (Experienced only).
   const [isExperienced, setIsExperienced] = useState(false);
   const [effect, setEffect] = useState<Effect>('lowpass');
+  /** Mirrors `effect` so a lazily created engine starts on the right one. */
+  const effectRef = useRef<Effect>('lowpass');
 
   const engine = (): AudioEngine => {
-    if (!engineRef.current) engineRef.current = new AudioEngine();
+    if (!engineRef.current) {
+      engineRef.current = new AudioEngine();
+      engineRef.current.setEffect(effectRef.current);
+    }
     return engineRef.current;
   };
+
+  const selectEffect = useCallback((next: Effect) => {
+    effectRef.current = next;
+    setEffect(next);
+    engineRef.current?.setEffect(next);
+  }, []);
 
   // Keep refs in step with the state the UI edits.
   useEffect(() => {
@@ -216,29 +220,25 @@ export default function DjSpike() {
         // Beginners are lowpass-only (the server enforces this too), so a saved
         // preference from an earlier Experienced stint must not leak through.
         const saved = settings?.preferredEffect;
-        if (experienced && (saved === 'lowpass' || saved === 'highpass' || saved === 'echo')) {
-          setEffect(saved);
-          (engineRef.current as EffectCapableEngine | null)?.setEffect?.(saved);
-        }
+        selectEffect(experienced && isEffect(saved) ? saved : 'lowpass');
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, selectEffect]);
 
   const changeEffect = useCallback(
     async (next: Effect) => {
       if (!token) return;
-      setEffect(next);
-      (engine() as EffectCapableEngine).setEffect?.(next); // no-op until Andrew's setEffect lands
+      selectEffect(next);
       try {
         await updateSettings(token, { preferredEffect: next });
       } catch (error) {
         setStatus(error instanceof Error ? error.message : 'Could not save effect');
       }
     },
-    [token],
+    [token, selectEffect],
   );
 
   // Load tracks (starter + the user's uploads). Retry until the backend answers,
@@ -333,7 +333,7 @@ export default function DjSpike() {
             onChange={(e) => void changeEffect(e.target.value as Effect)}
             className="rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm"
           >
-            {EFFECT_OPTIONS.map((opt) => (
+            {EFFECTS.map((opt) => (
               <option key={opt} value={opt}>
                 {opt}
               </option>
@@ -350,7 +350,7 @@ export default function DjSpike() {
           mirrored={mapping.mirrored}
           active={gesturesActive}
         />
-        <MixControls control={control} onControl={onManualControl} gesturesActive={gesturesActive} />
+        <MixControls control={control} onControl={onManualControl} gesturesActive={gesturesActive} effect={effect} />
       </div>
 
       <div className="mt-6 grid gap-6 sm:grid-cols-2">

@@ -1,4 +1,5 @@
-import { cutoffToHz, type ControlState } from '../control/types';
+import type { ControlState } from '../control/types';
+import { effectReadout, type Effect } from '../audio/effects';
 import type { MappingOptions } from '../tracking/mapping';
 import type { OneEuroOptions } from '../tracking/oneEuro';
 
@@ -46,9 +47,17 @@ interface MixProps {
   onControl: (next: Partial<ControlState>) => void;
   /** Sliders go read-only while gestures drive, so the two cannot fight. */
   gesturesActive: boolean;
+  /** Which effect the pinch/filter slider currently drives, for its label. */
+  effect: Effect;
 }
 
-export function MixControls({ control, onControl, gesturesActive }: MixProps) {
+const EFFECT_LABEL: Record<Effect, string> = {
+  lowpass: 'Filter (lowpass)',
+  highpass: 'Filter (highpass)',
+  echo: 'Echo',
+};
+
+export function MixControls({ control, onControl, gesturesActive, effect }: MixProps) {
   return (
     <section className="flex flex-col gap-4 self-start rounded-lg border border-neutral-200 p-4">
       <div className="flex items-baseline justify-between">
@@ -73,10 +82,10 @@ export function MixControls({ control, onControl, gesturesActive }: MixProps) {
         disabled={gesturesActive}
       />
       <Slider
-        label="Filter"
+        label={EFFECT_LABEL[effect]}
         value={control.cutoff}
         onChange={(v) => onControl({ cutoff: v })}
-        readout={`${Math.round(cutoffToHz(control.cutoff))} Hz`}
+        readout={effectReadout(effect, control.cutoff)}
         disabled={gesturesActive}
       />
     </section>
