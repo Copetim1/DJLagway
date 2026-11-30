@@ -213,8 +213,10 @@ export default function DjSpike() {
         if (cancelled) return;
         const experienced = me.role === 'Experienced';
         setIsExperienced(experienced);
+        // Beginners are lowpass-only (the server enforces this too), so a saved
+        // preference from an earlier Experienced stint must not leak through.
         const saved = settings?.preferredEffect;
-        if (saved === 'lowpass' || saved === 'highpass' || saved === 'echo') {
+        if (experienced && (saved === 'lowpass' || saved === 'highpass' || saved === 'echo')) {
           setEffect(saved);
           (engineRef.current as EffectCapableEngine | null)?.setEffect?.(saved);
         }
