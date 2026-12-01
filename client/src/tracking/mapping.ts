@@ -89,13 +89,15 @@ export function pinchAperture(landmarks: Point[], opts: MappingOptions): number 
 /** Apply preview mirroring to a raw-image x coordinate. */
 export const toScreenX = (x: number, mirrored: boolean): number => (mirrored ? 1 - x : x);
 
+export type HandRole = 'crossfade' | 'volumeAndFilter';
+
 /**
  * Which role a detected hand plays.
  *
  * Right hand: horizontal position drives the crossfader.
  * Left hand: height drives volume, pinch drives the filter.
  */
-function roleOf(hand: HandSample, opts: MappingOptions): 'crossfade' | 'volumeAndFilter' {
+export function roleOf(hand: HandSample, opts: MappingOptions): HandRole {
   const isRight = hand.handedness === 'Right';
   const effective = opts.swapHands ? !isRight : isRight;
   return effective ? 'crossfade' : 'volumeAndFilter';

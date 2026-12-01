@@ -24,6 +24,13 @@ import {
   type MappingOptions,
 } from '../tracking/mapping';
 import { DEFAULT_ONE_EURO, OneEuroFilter, type OneEuroOptions } from '../tracking/oneEuro';
+import {
+  EMPTY_CALIBRATION,
+  isCalibrated,
+  updateCalibration,
+  type CalibrationState,
+} from '../tracking/calibration';
+import { CalibrationChecklist } from './CalibrationChecklist';
 import { CameraView } from './CameraView';
 import { DeckPanel } from './DeckPanel';
 import { LatencyHUD } from './LatencyHUD';
@@ -74,7 +81,12 @@ export default function DjSpike() {
   const controlRef = useRef<ControlState>({ ...DEFAULT_CONTROL_STATE });
   const mappingRef = useRef<MappingOptions>({ ...DEFAULT_MAPPING });
   const handsRef = useRef<HandSample[]>([]);
+  /**
+   * True only while gestures drive audio: camera on AND calibration passed. The
+   * frame callback reads this; manual sliders are locked out while it is set.
+   */
   const gesturesActiveRef = useRef(false);
+  const calibrationRef = useRef<CalibrationState>(EMPTY_CALIBRATION);
 
   // Journal logging. Which track id each deck actually holds (set once loaded),
   // and the session bookkeeping itself. tokenRef lets the unmount/pagehide
@@ -98,7 +110,9 @@ export default function DjSpike() {
   const [deckA, setDeckA] = useState<DeckInfo>(EMPTY_DECK);
   const [deckB, setDeckB] = useState<DeckInfo>(EMPTY_DECK);
   const [snapshot, setSnapshot] = useState<LatencySnapshot>(EMPTY_SNAPSHOT);
+  const [cameraOn, setCameraOn] = useState(false);
   const [gesturesActive, setGesturesActive] = useState(false);
+  const [calibration, setCalibration] = useState<CalibrationState>(EMPTY_CALIBRATION);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -171,6 +185,9 @@ export default function DjSpike() {
     const id = window.setInterval(() => {
       setControl({ ...controlRef.current });
       setHands(handsRef.current);
+      // Same object until something new ticks, so these rarely re-render.
+      setCalibration(calibrationRef.current);
+      setGesturesActive(gesturesActiveRef.current);
       const e = engineRef.current;
       if (e) {
         const a = e.deckA.info;
@@ -211,6 +228,14 @@ export default function DjSpike() {
         handsRef.current = detected;
         latencyRef.current.recordInference(inferenceMs);
 
+        // Calibration gate: until every checklist item has been seen once, the
+        // camera only watches. Audio stays on whatever the sliders last set.
+        if (!gesturesActiveRef.current) {
+          calibrationRef.current = updateCalibration(calibrationRef.current, detected, mappingRef.current);
+          if (!isCalibrated(calibrationRef.current)) return;
+          gesturesActiveRef.current = true;
+        }
+
         const now = performance.now();
         const raw = mapHands(detected, mappingRef.current);
         const f = filtersRef.current;
@@ -226,8 +251,7 @@ export default function DjSpike() {
         latencyRef.current.recordPipeline(captureTime, performance.now());
       });
 
-      gesturesActiveRef.current = true;
-      setGesturesActive(true);
+      setCameraOn(true);
     } catch (error) {
       console.error(error);
       setStatus(error instanceof Error ? error.message : 'Failed to start gestures');
@@ -241,6 +265,9 @@ export default function DjSpike() {
     trackerRef.current = null;
     gesturesActiveRef.current = false;
     setGesturesActive(false);
+    setCameraOn(false);
+    calibrationRef.current = EMPTY_CALIBRATION;
+    setCalibration(EMPTY_CALIBRATION);
     handsRef.current = [];
     setHands([]);
     const f = filtersRef.current;
@@ -380,11 +407,11 @@ export default function DjSpike() {
           </button>
           <button
             type="button"
-            onClick={gesturesActive ? stopGestures : startGestures}
+            onClick={cameraOn ? stopGestures : startGestures}
             disabled={busy}
             className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
           >
-            {busy ? 'Starting…' : gesturesActive ? 'Stop camera' : 'Start camera'}
+            {busy ? 'Starting…' : cameraOn ? 'Stop camera' : 'Start camera'}
           </button>
         </div>
       </header>
@@ -420,12 +447,18 @@ export default function DjSpike() {
         </div>
       )}
 
+      {cameraOn && !isCalibrated(calibration) && (
+        // Skipping turns the camera off: sliders take over and nothing else is
+        // watching the hands.
+        <CalibrationChecklist state={calibration} onSkip={stopGestures} />
+      )}
+
       <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
         <CameraView
           videoRef={videoRef}
           hands={hands}
           mirrored={mapping.mirrored}
-          active={gesturesActive}
+          active={cameraOn}
         />
         <MixControls control={control} onControl={onManualControl} gesturesActive={gesturesActive} effect={effect} />
       </div>
