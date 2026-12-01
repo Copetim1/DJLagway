@@ -30,8 +30,10 @@ import {
   EMPTY_CALIBRATION,
   isCalibrated,
   updateCalibration,
+  visibleHands,
   type CalibrationState,
 } from '../tracking/calibration';
+import { HandPresence, type HandWarnings } from '../tracking/handPresence';
 import { CalibrationChecklist } from './CalibrationChecklist';
 import { CameraView } from './CameraView';
 import { DeckPanel } from './DeckPanel';
@@ -65,6 +67,8 @@ type TrackingPatch = Partial<Pick<UserSettings, 'swapHands' | 'mirrored' | 'smoo
 /** Wait this long after the last tracking-settings change before saving. */
 const SETTINGS_SAVE_DEBOUNCE_MS = 600;
 
+const NO_WARNINGS: HandWarnings = { right: false, left: false };
+
 /** UI refresh rate. Display is decoupled from the control path on purpose. */
 const UI_TICK_MS = 50;
 
@@ -94,6 +98,7 @@ export default function DjSpike() {
    */
   const gesturesActiveRef = useRef(false);
   const calibrationRef = useRef<CalibrationState>(EMPTY_CALIBRATION);
+  const presenceRef = useRef(new HandPresence(0));
 
   // Journal logging. Which track id each deck actually holds (set once loaded),
   // and the session bookkeeping itself. tokenRef lets the unmount/pagehide
@@ -121,6 +126,7 @@ export default function DjSpike() {
   const [cameraOn, setCameraOn] = useState(false);
   const [gesturesActive, setGesturesActive] = useState(false);
   const [calibration, setCalibration] = useState<CalibrationState>(EMPTY_CALIBRATION);
+  const [handWarnings, setHandWarnings] = useState<HandWarnings>(NO_WARNINGS);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -208,6 +214,13 @@ export default function DjSpike() {
       // Same object until something new ticks, so these rarely re-render.
       setCalibration(calibrationRef.current);
       setGesturesActive(gesturesActiveRef.current);
+      // Hand-lost warnings only mean something once gestures are in charge.
+      const warnings = gesturesActiveRef.current
+        ? presenceRef.current.warnings(performance.now())
+        : NO_WARNINGS;
+      setHandWarnings((prev) =>
+        prev.right === warnings.right && prev.left === warnings.left ? prev : warnings,
+      );
       const e = engineRef.current;
       if (e) {
         const a = e.deckA.info;
@@ -254,9 +267,11 @@ export default function DjSpike() {
           calibrationRef.current = updateCalibration(calibrationRef.current, detected, mappingRef.current);
           if (!isCalibrated(calibrationRef.current)) return;
           gesturesActiveRef.current = true;
+          presenceRef.current.reset(performance.now());
         }
 
         const now = performance.now();
+        presenceRef.current.record(visibleHands(detected, mappingRef.current), now);
         const raw = mapHands(detected, mappingRef.current);
         const f = filtersRef.current;
 
@@ -538,12 +553,27 @@ export default function DjSpike() {
       )}
 
       <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
-        <CameraView
-          videoRef={videoRef}
-          hands={hands}
-          mirrored={mapping.mirrored}
-          active={cameraOn}
-        />
+        {/* Warnings overlay the preview so they never shift the layout. */}
+        <div className="relative">
+          <CameraView
+            videoRef={videoRef}
+            hands={hands}
+            mirrored={mapping.mirrored}
+            active={cameraOn}
+          />
+          <div role="status" className="pointer-events-none absolute inset-x-3 top-3 flex flex-col gap-1">
+            {handWarnings.left && (
+              <p className="rounded-md bg-amber-100/95 px-3 py-1.5 text-sm font-medium text-amber-900">
+                Can't see your left hand
+              </p>
+            )}
+            {handWarnings.right && (
+              <p className="rounded-md bg-amber-100/95 px-3 py-1.5 text-sm font-medium text-amber-900">
+                Can't see your right hand
+              </p>
+            )}
+          </div>
+        </div>
         <MixControls control={control} onControl={onManualControl} gesturesActive={gesturesActive} effect={effect} />
       </div>
 
