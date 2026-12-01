@@ -14,6 +14,17 @@ describe('MixSessionTracker', () => {
     expect(t.active).toBe(true);
   });
 
+  it('reports stopped once a running session has nothing playing', () => {
+    const t = new MixSessionTracker();
+    const silent = { ...both, playing: false };
+    expect(t.stopped(silent)).toBe(false); // no session yet
+    t.observe(both, 0);
+    expect(t.stopped(both)).toBe(false);
+    expect(t.stopped(silent)).toBe(true);
+    t.end('lowpass', MIN_SESSION_MS);
+    expect(t.stopped(silent)).toBe(false);
+  });
+
   it('keeps the first start time while the session runs', () => {
     const t = new MixSessionTracker();
     t.observe(both, 1_000);

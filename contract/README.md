@@ -5,7 +5,9 @@ request the client makes, and every response the backend can give. Both sides bu
 it at the same time. The client doesn't wait for backend endpoints, and the backend doesn't
 guess what the client needs.
 
-It documents the API as of the MVP merge ([Copetim1/DJLagway#7](https://github.com/Copetim1/DJLagway/pull/7)) and is version `1.0.0`.
+It documents the API as of the MVP merge ([Copetim1/DJLagway#7](https://github.com/Copetim1/DJLagway/pull/7)), plus
+the planned 1.1 additions for mix recordings and library and journal management. It is version `1.1.0`. The
+"Planned in 1.1" section at the top of `openapi.yaml` lists what the backend still has to build.
 
 | File | What it is |
 | --- | --- |

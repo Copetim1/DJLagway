@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import prisma from '../lib/prisma';
 import { isSupportedEffect } from '../lib/effects';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth';
+import { removeFile, uploadedFilePath } from '../lib/uploads';
 
 const router = Router();
 
@@ -70,13 +71,39 @@ router.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =>
 
     const sessions = await prisma.mixSession.findMany({
       where: { userId },
-      include: { trackA: trackSummary, trackB: trackSummary },
+      include: { trackA: trackSummary, trackB: trackSummary, recording: true },
       orderBy: { startedAt: 'desc' },
     });
 
     return res.status(200).json(sessions);
   } catch (error) {
     return res.status(500).json({ error: 'Failed to fetch mix history' });
+  }
+});
+
+// DELETE /mix-sessions/:id - Delete one of your journal entries and its recording (even if
+// the recording was added to the library). The tracks that were mixed are untouched.
+router.delete('/:id', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const session = await prisma.mixSession.findFirst({
+      where: { id: req.params.id, userId: req.user!.userId },
+      include: { recording: true },
+    });
+    // Someone else's session is a 404 too, so ids can't be probed.
+    if (!session) return res.status(404).json({ error: 'Mix session not found' });
+
+    // The recording's row goes with the session (onDelete: Cascade); its file doesn't.
+    await prisma.mixSession.delete({ where: { id: session.id } });
+    if (session.recording) {
+      try {
+        await removeFile(uploadedFilePath(session.recording.fileUrl));
+      } catch (error) {
+        console.error(`Deleted mix session ${session.id} but could not remove its recording:`, error);
+      }
+    }
+    return res.status(204).end();
+  } catch (error) {
+    return res.status(500).json({ error: 'Failed to delete mix session' });
   }
 });
 

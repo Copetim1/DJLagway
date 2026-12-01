@@ -31,6 +31,9 @@ export const EFFECT_SWITCH_S = 0.03;
  *   deckB -> gainB -/     \--- echoDry -----------------\            /
  *                          \-- delay <-> feedback -- echoWet -- echoOut
  *
+ * master also feeds `recordTap`, a MediaStream of exactly what the user hears, which
+ * MixRecorder turns into the session's recording.
+ *
  * One master effect rather than one per deck: the MVP specifies a single effect,
  * and fewer nodes means less to diagnose when latency is the thing under test.
  *
@@ -56,6 +59,7 @@ export class AudioEngine {
 
   private readonly paths: Record<Effect, GainNode>;
   private readonly master: GainNode;
+  private readonly recordTap: MediaStreamAudioDestinationNode;
 
   private activeEffect: Effect = 'lowpass';
 
@@ -98,6 +102,8 @@ export class AudioEngine {
 
     for (const path of Object.values(this.paths)) path.connect(this.master);
     this.master.connect(ctx.destination);
+    this.recordTap = ctx.createMediaStreamDestination();
+    this.master.connect(this.recordTap);
 
     this.deckA = new Deck(ctx, this.gainA);
     this.deckB = new Deck(ctx, this.gainB);
@@ -109,6 +115,11 @@ export class AudioEngine {
    */
   async resume(): Promise<void> {
     if (this.ctx.state === 'suspended') await this.ctx.resume();
+  }
+
+  /** The master output as a MediaStream, for recording. */
+  get recordStream(): MediaStream {
+    return this.recordTap.stream;
   }
 
   get effect(): Effect {

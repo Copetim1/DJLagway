@@ -1,5 +1,6 @@
 import type { StarterTrack } from '../api';
 import type { DeckInfo } from '../audio/deck';
+import { SOURCE_LABEL, groupTracks } from '../library/tracks';
 
 const formatTime = (seconds: number): string => {
   const s = Math.max(0, Math.floor(seconds));
@@ -13,6 +14,8 @@ interface Props {
   /** True when the track list could not be fetched. */
   unavailable: boolean;
   selectedId: string;
+  /** The other deck's track. Shown but not selectable, so both decks never hold the same song. */
+  otherDeckId: string;
   loading: boolean;
   onSelect: (track: StarterTrack) => void;
   onToggle: () => void;
@@ -24,6 +27,7 @@ export function DeckPanel({
   tracks,
   unavailable,
   selectedId,
+  otherDeckId,
   loading,
   onSelect,
   onToggle,
@@ -44,17 +48,23 @@ export function DeckPanel({
         disabled={loading || tracks.length === 0}
         onChange={(e) => {
           const track = tracks.find((t) => t.id === e.target.value);
-          if (track) onSelect(track);
+          if (track && track.id !== otherDeckId) onSelect(track);
         }}
         className="w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm disabled:opacity-50"
       >
         <option value="" disabled>
           {loading ? 'Loading…' : unavailable ? 'No tracks (backend not running)' : 'Choose a track'}
         </option>
-        {tracks.map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.title} — {t.artist}
-          </option>
+        {/* Same order and labels as the Library page. */}
+        {groupTracks(tracks).map((group) => (
+          <optgroup key={group.source} label={SOURCE_LABEL[group.source]}>
+            {group.tracks.map((t) => (
+              <option key={t.id} value={t.id} disabled={t.id === otherDeckId}>
+                {t.title} — {t.artist}
+                {t.id === otherDeckId ? ` (on deck ${label === 'A' ? 'B' : 'A'})` : ''}
+              </option>
+            ))}
+          </optgroup>
         ))}
       </select>
 

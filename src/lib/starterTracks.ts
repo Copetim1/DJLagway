@@ -69,6 +69,7 @@ export async function seedStarterTracks() {
       ...track,
       fileUrl: `${STARTER_TRACKS_URL_PATH}/${encodeURIComponent(file)}`,
       ownerId: null,
+      source: 'starter',
     };
     await prisma.track.upsert({ where: { id: track.id }, create: data, update: data });
   }

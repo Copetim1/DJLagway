@@ -6,17 +6,19 @@ import {
   fetchTrackAudio,
   postMixSession,
   updateSettings,
+  uploadRecording,
   type Track,
   type UserSettings,
 } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { AudioEngine } from '../audio/engine';
+import { MixRecorder, canRecord, isWorthKeeping, recordingFileName } from '../audio/recorder';
+import { sortTracks } from '../library/tracks';
 import { EFFECTS, isEffect, type Effect } from '../audio/effects';
 import type { Deck, DeckInfo } from '../audio/deck';
 import { DEFAULT_CONTROL_STATE, type ControlState } from '../control/types';
 import { MixSessionTracker } from '../control/mixSession';
 import { applyRoleLimits } from '../control/limits';
-import { LatencyTracker, type LatencySnapshot } from '../metrics/latency';
 import { HandTracker } from '../tracking/handTracker';
 import {
   DEFAULT_MAPPING,
@@ -40,7 +42,6 @@ import { HandPresence, type HandWarnings } from '../tracking/handPresence';
 import { CalibrationChecklist } from './CalibrationChecklist';
 import { CameraView } from './CameraView';
 import { DeckPanel } from './DeckPanel';
-import { LatencyHUD } from './LatencyHUD';
 import { OnboardingOverlay } from './OnboardingOverlay';
 import { hasDismissedOnboarding, rememberOnboardingDismissed } from './onboarding';
 import { MixControls, TrackingSettings } from './ManualControls';
@@ -55,15 +56,12 @@ const EMPTY_DECK: DeckInfo = {
   loaded: false,
 };
 
-const EMPTY_SNAPSHOT: LatencySnapshot = {
-  inferenceMs: 0,
-  inferenceP95Ms: 0,
-  pipelineMs: 0,
-  pipelineP95Ms: 0,
-  updateHz: 0,
-  outputLatencyMs: 0,
-  pipelineMeasurable: false,
-};
+/**
+ * How a session ends. `live`: the user is still here (a deck changed track).
+ * `unmount`: leaving /mix within the app, so the page is still alive and the recording
+ * can upload. `pagehide`: the tab is going away; only a small keepalive POST can make it.
+ */
+type FlushMode = 'live' | 'unmount' | 'pagehide';
 
 type TrackingPatch = Partial<Pick<UserSettings, 'swapHands' | 'mirrored' | 'smoothing'>>;
 
@@ -86,7 +84,6 @@ export default function DjSpike() {
   const engineRef = useRef<AudioEngine | null>(null);
   const trackerRef = useRef<HandTracker | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const latencyRef = useRef(new LatencyTracker());
 
   /**
    * Authoritative control state lives in a ref, not React state.
@@ -116,6 +113,14 @@ export default function DjSpike() {
   const loadedIdsRef = useRef<Record<DeckId, string | null>>({ A: null, B: null });
   const sessionRef = useRef(new MixSessionTracker());
   const tokenRef = useRef(token);
+  // Mix recording (T3). The recorder exists once the engine does, if the browser can
+  // record. recordOnRef mirrors the toggle for the UI tick; it stays off until
+  // /settings says otherwise, so a saved "off" is never ignored.
+  const recorderRef = useRef<MixRecorder | null>(null);
+  const recordOnRef = useRef(false);
+  const [recordOn, setRecordOn] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recordingSupported] = useState(canRecord);
   useEffect(() => {
     tokenRef.current = token;
   }, [token]);
@@ -134,7 +139,6 @@ export default function DjSpike() {
   const [hands, setHands] = useState<HandSample[]>([]);
   const [deckA, setDeckA] = useState<DeckInfo>(EMPTY_DECK);
   const [deckB, setDeckB] = useState<DeckInfo>(EMPTY_DECK);
-  const [snapshot, setSnapshot] = useState<LatencySnapshot>(EMPTY_SNAPSHOT);
   const [cameraOn, setCameraOn] = useState(false);
   const [gesturesActive, setGesturesActive] = useState(false);
   const [calibration, setCalibration] = useState<CalibrationState>(EMPTY_CALIBRATION);
@@ -165,18 +169,43 @@ export default function DjSpike() {
     if (!engineRef.current) {
       engineRef.current = new AudioEngine();
       engineRef.current.setEffect(effectRef.current);
+      if (canRecord()) recorderRef.current = new MixRecorder(engineRef.current.recordStream);
     }
     return engineRef.current;
   };
 
-  /** End the current mix session, if any, and post it to the journal. */
-  const flushSession = useCallback((keepalive = false) => {
+  /**
+   * End the current mix session, if any, and post it to the journal. Its recording
+   * goes up afterwards, since the upload needs the new session's id.
+   */
+  const flushSession = useCallback((mode: FlushMode = 'live') => {
+    // Stop first, whatever happens next, so a new session starts a new recording.
+    const recorded = recorderRef.current?.stop() ?? Promise.resolve(null);
     const payload = sessionRef.current.end(effectRef.current, Date.now());
     const t = tokenRef.current;
     if (!payload || !t) return;
-    postMixSession(t, payload, { keepalive }).catch((error) => {
-      console.error('Could not save mix session', error);
-    });
+    postMixSession(t, payload, { keepalive: mode !== 'live' })
+      .then(async (session) => {
+        // A closing tab can't upload megabytes. The session itself is still logged.
+        if (mode === 'pagehide') return;
+        const mix = await recorded;
+        if (!isWorthKeeping(mix)) return;
+        try {
+          await uploadRecording(t, {
+            file: mix.blob,
+            fileName: recordingFileName(mix.mimeType),
+            mixSessionId: session.id,
+            duration: mix.durationMs / 1000,
+          });
+          setStatus('Mix recording saved to your journal.');
+        } catch (error) {
+          console.error('Could not save mix recording', error);
+          setStatus(`Could not save the mix recording: ${error instanceof Error ? error.message : error}`);
+        }
+      })
+      .catch((error) => {
+        console.error('Could not save mix session', error);
+      });
   }, []);
 
   const selectEffect = useCallback((next: Effect) => {
@@ -239,22 +268,28 @@ export default function DjSpike() {
         const b = e.deckB.info;
         setDeckA(a);
         setDeckB(b);
-        sessionRef.current.observe(
-          {
-            trackAId: loadedIdsRef.current.A,
-            trackBId: loadedIdsRef.current.B,
-            playing: a.playing || b.playing,
-          },
-          Date.now(),
-        );
-        setSnapshot(latencyRef.current.snapshot(e.outputLatencyMs));
+        const decks = {
+          trackAId: loadedIdsRef.current.A,
+          trackBId: loadedIdsRef.current.B,
+          playing: a.playing || b.playing,
+        };
+        // Both decks stopped (paused or ran out): the mix, and its recording, end
+        // here. Playing again starts a new session.
+        if (sessionRef.current.stopped(decks)) flushSession();
+        sessionRef.current.observe(decks, Date.now());
+        // Recording starts with the session (and mid-session, if switched on).
+        const recorder = recorderRef.current;
+        if (recorder && recordOnRef.current && sessionRef.current.active && !recorder.recording) {
+          recorder.start();
+        }
+        setRecording(recorder?.recording ?? false);
       }
       if (handsRef.current.length > 0 || e?.deckA.info.playing || e?.deckB.info.playing) {
         markActive();
       }
     }, UI_TICK_MS);
     return () => window.clearInterval(id);
-  }, [markActive]);
+  }, [markActive, flushSession]);
 
   const startGestures = useCallback(async () => {
     setBusy(true);
@@ -269,9 +304,8 @@ export default function DjSpike() {
       const video = videoRef.current;
       if (!video) throw new Error('Video element not mounted');
 
-      await tracker.start(video, ({ hands: detected, captureTime, inferenceMs }) => {
+      await tracker.start(video, ({ hands: detected }) => {
         handsRef.current = detected;
-        latencyRef.current.recordInference(inferenceMs);
 
         // Calibration gate: until every checklist item has been seen once, the
         // camera only watches. Audio stays on whatever the sliders last set.
@@ -307,7 +341,6 @@ export default function DjSpike() {
         if (raw.cutoff !== undefined) smoothed.cutoff = f.cutoff.filter(raw.cutoff, now);
 
         pushControl(mergeControl(controlRef.current, smoothed));
-        latencyRef.current.recordPipeline(captureTime, performance.now());
       });
 
       setCameraOn(true);
@@ -335,7 +368,6 @@ export default function DjSpike() {
     f.crossfade.reset();
     f.volume.reset();
     f.cutoff.reset();
-    latencyRef.current.reset();
     setStatus('');
   }, []);
 
@@ -360,6 +392,10 @@ export default function DjSpike() {
           setMapping((prev) => ({ ...prev, swapHands: settings.swapHands, mirrored: settings.mirrored }));
           setSmoothing(settings.smoothing);
         }
+        // Recording is for every role. A 1.0 backend doesn't send it: default on.
+        const record = settings?.recordSessions ?? true;
+        recordOnRef.current = record;
+        setRecordOn(record);
         const saved = settings?.preferredEffect;
         selectEffect(experienced && isEffect(saved) ? saved : 'lowpass');
       })
@@ -381,6 +417,18 @@ export default function DjSpike() {
     },
     [token, selectEffect],
   );
+
+  /** The Record toggle. Off also discards the recording in progress. */
+  const changeRecordOn = useCallback((on: boolean) => {
+    recordOnRef.current = on;
+    setRecordOn(on);
+    if (!on) void recorderRef.current?.stop();
+    const t = tokenRef.current;
+    if (!t) return;
+    updateSettings(t, { recordSessions: on }).catch((error) => {
+      setStatus(error instanceof Error ? error.message : 'Could not save the recording setting');
+    });
+  }, []);
 
   // Debounced PUT /settings for the tracking panel. Edits accumulate into one
   // patch, so dragging the smoothing slider sends one request, not dozens.
@@ -453,7 +501,7 @@ export default function DjSpike() {
       fetchTracks(token)
         .then((list) => {
           if (cancelled) return;
-          setTracks(list);
+          setTracks(sortTracks(list));
           setTracksError(false);
         })
         .catch(() => {
@@ -510,15 +558,16 @@ export default function DjSpike() {
   // Closing the tab or navigating off the site. keepalive lets the POST outlive
   // the page. pagehide (not unload) also fires for bfcache and on mobile.
   useEffect(() => {
-    const onPageHide = () => flushSession(true);
+    const onPageHide = () => flushSession('pagehide');
     window.addEventListener('pagehide', onPageHide);
     return () => window.removeEventListener('pagehide', onPageHide);
   }, [flushSession]);
 
   useEffect(() => {
     return () => {
-      // Leaving /mix within the app.
-      flushSession(true);
+      // Leaving /mix within the app. Before closing the engine, so the recorder
+      // stops while its stream is still alive.
+      flushSession('unmount');
       trackerRef.current?.close();
       void engineRef.current?.close();
     };
@@ -527,8 +576,36 @@ export default function DjSpike() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-8">
       <header className="mb-6 flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Mix</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-2xl font-semibold">Mix</h1>
+          {recording && (
+            <span
+              role="status"
+              className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700"
+            >
+              <span className="size-2 animate-pulse rounded-full bg-red-600" aria-hidden="true" />
+              Recording
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2">
+          <label
+            className="flex items-center gap-2 rounded-md border border-neutral-300 px-3 py-2 text-sm font-medium has-[:disabled]:opacity-50"
+            title={
+              recordingSupported
+                ? 'Record each mix and save it to your journal. Turning this off discards the recording in progress.'
+                : "This browser can't record audio."
+            }
+          >
+            <input
+              type="checkbox"
+              checked={recordOn && recordingSupported}
+              disabled={!recordingSupported}
+              onChange={(e) => changeRecordOn(e.target.checked)}
+              className="size-4 accent-red-600"
+            />
+            Record mixes
+          </label>
           <button
             type="button"
             onClick={() => setShowOnboarding(true)}
@@ -618,6 +695,7 @@ export default function DjSpike() {
             tracks={tracks}
             unavailable={tracksError}
             selectedId={selected[which]}
+            otherDeckId={selected[which === 'A' ? 'B' : 'A']}
             loading={loadingDeck[which]}
             onSelect={(track) => void loadTrack(which, track)}
             onToggle={() => void toggleDeck(which)}
@@ -640,15 +718,6 @@ export default function DjSpike() {
               smoothing={smoothing}
               onSmoothing={onSmoothing}
             />
-          </div>
-        </details>
-      )}
-
-      {isExperienced && (
-        <details className="mt-4 border-t border-neutral-200 pt-4">
-          <summary className="cursor-pointer text-sm font-medium">Latency</summary>
-          <div className="mt-4 max-w-md">
-            <LatencyHUD snapshot={snapshot} />
           </div>
         </details>
       )}

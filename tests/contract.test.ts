@@ -237,6 +237,68 @@ describe('Mix sessions', () => {
     const res = await call(request(app).get('/mix-sessions').set(auth(experiencedToken)), 200);
     expect(res.body).toHaveLength(1);
   });
+
+  let recording: { id: string; fileUrl: string };
+
+  it('POST /tracks/recording', async () => {
+    const [mine] = (await request(app).get('/mix-sessions').set(auth(experiencedToken))).body;
+    const send = (token: string, fields: Record<string, string>, name = 'mix.webm', type = 'audio/webm;codecs=opus') => {
+      const req = request(app).post('/tracks/recording').set(auth(token));
+      for (const [k, v] of Object.entries(fields)) req.field(k, v);
+      return req.attach('file', Buffer.from('fake opus'), { filename: name, contentType: type });
+    };
+
+    const res = await call(send(experiencedToken, { mixSessionId: mine.id, duration: '42' }), 201);
+    recording = res.body;
+    expect(res.body).toMatchObject({ source: 'mix', inLibrary: false, mixSessionId: mine.id, duration: 42 });
+    expect(res.body.title).toBe(`${mine.trackA.title} × ${mine.trackB.title}`);
+    expect(fs.existsSync(uploadedFilePath(recording.fileUrl))).toBe(true);
+
+    await call(send(experiencedToken, { mixSessionId: mine.id, duration: '42' }), 409);
+    await call(send(beginnerToken, { mixSessionId: mine.id, duration: '42' }), 404);
+    await call(send(experiencedToken, { mixSessionId: mine.id }), 400);
+    await call(send(experiencedToken, { mixSessionId: mine.id, duration: '42' }, 'notes.txt', 'text/plain'), 400);
+
+    const journal = await call(request(app).get('/mix-sessions').set(auth(experiencedToken)), 200);
+    expect(journal.body[0].recording).toMatchObject({ id: recording.id });
+  });
+
+  it('PATCH /tracks/{id}', async () => {
+    const libraryIds = async () =>
+      (await request(app).get('/tracks').set(auth(experiencedToken))).body.map((t: { id: string }) => t.id);
+    expect(await libraryIds()).not.toContain(recording.id);
+
+    const added = await call(
+      request(app).patch(`/tracks/${recording.id}`).set(auth(experiencedToken)).send({ inLibrary: true }),
+      200,
+    );
+    expect(added.body.inLibrary).toBe(true);
+    expect(await libraryIds()).toContain(recording.id);
+
+    const renamed = await call(
+      request(app).patch(`/tracks/${recording.id}`).set(auth(experiencedToken)).send({ title: '  Friday warm-up ' }),
+      200,
+    );
+    expect(renamed.body.title).toBe('Friday warm-up');
+
+    await call(request(app).patch(`/tracks/${uploaded.id}`).set(auth(experiencedToken)).send({ inLibrary: false }), 400);
+    await call(request(app).patch(`/tracks/${recording.id}`).set(auth(experiencedToken)).send({ title: ' ' }), 400);
+    await call(request(app).patch(`/tracks/${starterTrack.id}`).set(auth(experiencedToken)).send({ title: 'x' }), 403);
+    await call(request(app).patch(`/tracks/${recording.id}`).set(auth(beginnerToken)).send({ title: 'x' }), 404);
+  });
+
+  it('DELETE /mix-sessions/{id}', async () => {
+    const [mine] = (await request(app).get('/mix-sessions').set(auth(experiencedToken))).body;
+    // Another user's entry, and one that doesn't exist.
+    await call(request(app).delete(`/mix-sessions/${mine.id}`).set(auth(beginnerToken)), 404);
+    await call(request(app).delete(`/mix-sessions/${randomUUID()}`).set(auth(experiencedToken)), 404);
+    await call(request(app).delete(`/mix-sessions/${mine.id}`).set(auth(experiencedToken)), 204);
+    const after = await request(app).get('/mix-sessions').set(auth(experiencedToken));
+    expect(after.body).toHaveLength(0);
+    // Its recording went with it, from the library and from disk.
+    await call(request(app).get(`/tracks/${recording.id}`).set(auth(experiencedToken)), 404);
+    expect(fs.existsSync(uploadedFilePath(recording.fileUrl))).toBe(false);
+  });
 });
 
 describe('Settings', () => {
@@ -251,6 +313,11 @@ describe('Settings', () => {
     );
     expect(res.body).toMatchObject({ preferredEffect: 'echo', smoothing: 0.7 });
     await call(request(app).put('/settings').set(auth(beginnerToken)).send({ preferredEffect: 'lowpass' }), 200);
+
+    // Recording is for every role.
+    const rec = await call(request(app).put('/settings').set(auth(beginnerToken)).send({ recordSessions: false }), 200);
+    expect(rec.body.recordSessions).toBe(false);
+    await call(request(app).put('/settings').set(auth(beginnerToken)).send({ recordSessions: 'no' }), 400);
 
     await call(request(app).put('/settings').set(auth(beginnerToken)).send({ smoothing: 0.2 }), 403);
     await call(request(app).put('/settings').set(auth(experiencedToken)).send({ smoothing: 2 }), 400);

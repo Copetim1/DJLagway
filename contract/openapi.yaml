@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DJLagway API
-  version: 1.0.0
+  version: 1.1.0
   summary: The contract between the DJLagway client and backend.
   description: |
     The single source of truth for every request the browser client makes to the backend.
@@ -48,7 +48,23 @@ info:
 
     - Beginners may only use the `lowpass` effect (`PUT /settings`, `POST /mix-sessions`).
     - Beginners may not change hand-tracking settings (`swapHands`, `mirrored`, `smoothing`,
-      `gestureSensitivity`).
+      `gestureSensitivity`). They may change `recordSessions`.
+
+    ## Added in 1.1
+
+    Mix recordings, and managing the library and journal. The new fields are optional in the
+    schemas so older servers still conform; this backend always sends them.
+
+    - `POST /tracks/recording` uploads the recording of a mix session. It becomes a track
+      with `source: mix` and `inLibrary: false`.
+    - `PATCH /tracks/{id}` renames an upload or a mix, and adds a mix to or removes it from
+      the library (`inLibrary`).
+    - `DELETE /mix-sessions/{id}` deletes a journal entry and its recording.
+    - `GET /mix-sessions` includes each entry's `recording`.
+    - `UserSettings.recordSessions` turns automatic recording on or off.
+
+    Still planned: deleting an uploaded track keeps the journal entries that used it, with
+    `deleted: true` on that track's summary. Today those entries are deleted with the track.
   contact:
     name: DJLagway team
 servers:
@@ -284,8 +300,9 @@ paths:
       operationId: listTracks
       summary: Starter tracks plus your uploads
       description: |
-        One list, sorted by title A to Z. Tell the two kinds apart with `ownerId`: null for
-        starter tracks, your user id for uploads. Never includes other users' tracks.
+        One list, sorted by title A to Z. Tell the kinds apart with `source`. Includes your
+        mix recordings with `inLibrary: true`; recordings that are only in the journal are
+        left out. Never includes other users' tracks.
       responses:
         '200':
           description: Every track you can load onto a deck.
@@ -369,6 +386,75 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /tracks/recording:
+    post:
+      tags: [Tracks]
+      operationId: uploadRecording
+      summary: Upload the recording of a mix session
+      description: |
+        The client records its master output during a mix session, logs the session with
+        `POST /mix-sessions`, then uploads the recording here with that session's id.
+
+        The new track has `source: mix`, `inLibrary: false` (journal only, until the user
+        adds it to the library), and `mixSessionId` set. Its title is
+        `<track A title> × <track B title>` unless `title` is sent, and its artist is the
+        user's username.
+
+        The file is whatever the browser's `MediaRecorder` produces: WebM or Ogg with Opus
+        (Chrome, Firefox) or MP4/AAC (Safari), 100 MB at most. The server stores it as-is.
+        `duration` comes from the form, because MediaRecorder files often carry no duration.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RecordingUploadForm'
+            encoding:
+              file:
+                contentType: audio/webm, audio/ogg, audio/mp4, application/octet-stream
+      responses:
+        '201':
+          description: Saved. The journal entry now has this as its `recording`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Track'
+              examples:
+                mix:
+                  $ref: '#/components/examples/MixTrack'
+        '400':
+          description: No file, a file that isn't WebM, Ogg or MP4 audio, or a missing or invalid `mixSessionId` or `duration`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Upload a WebM, Ogg or MP4 recording in the "file" field
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '404':
+          $ref: '#/components/responses/MixSessionNotFound'
+        '409':
+          description: That session already has a recording.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: This mix session already has a recording
+        '413':
+          description: The file is over 100 MB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Recording must be 100MB or smaller
+        '500':
+          $ref: '#/components/responses/ServerError'
+
   /tracks/{id}:
     parameters:
       - $ref: '#/components/parameters/TrackId'
@@ -397,13 +483,84 @@ paths:
           $ref: '#/components/responses/TrackNotFound'
         '500':
           $ref: '#/components/responses/ServerError'
+    patch:
+      tags: [Tracks]
+      operationId: updateTrack
+      summary: Rename a track, or add a mix to or remove it from the library
+      description: |
+        Send only the fields to change. Works on your uploads and your mix recordings.
+
+        - `title` renames the track. Trimmed, 1 to 200 characters.
+        - `inLibrary` applies to mix recordings only. `false` removes the recording from
+          `GET /tracks` (the library and the deck lists) but keeps it in the journal.
+          `true` adds it back. Sending it for an upload is a 400.
+
+        Starter tracks can't be changed (403).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrackUpdate'
+            examples:
+              rename:
+                value:
+                  title: Friday warm-up
+              addToLibrary:
+                value:
+                  inLibrary: true
+      responses:
+        '200':
+          description: The track after the change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Track'
+              examples:
+                mix:
+                  $ref: '#/components/examples/MixTrackInLibrary'
+                uploaded:
+                  $ref: '#/components/examples/UploadedTrack'
+        '400':
+          description: An empty or over-long title, a wrong type, or `inLibrary` sent for an upload.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Only mix recordings can be added to or removed from the library
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: |
+            Either the token is invalid (see `InvalidToken`), or the track is a starter track,
+            which nobody can change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                starterTrack:
+                  value:
+                    error: Starter tracks cannot be changed
+                invalidToken:
+                  value:
+                    error: Invalid or expired token
+        '404':
+          $ref: '#/components/responses/TrackNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
     delete:
       tags: [Tracks]
       operationId: deleteTrack
-      summary: Delete one of your uploads
+      summary: Delete one of your uploads or mix recordings
       description: |
-        Also deletes the audio file and every mix session that used the track, so the
-        client should warn the user and refresh the journal afterwards.
+        Also deletes the audio file. Permanent.
+
+        Today this also deletes every mix session that used the track, and their recordings.
+        Planned: the sessions are kept, and their summary of this track keeps its title and
+        artist with `deleted: true`. Deleting a mix recording removes it from its journal
+        entry too.
       responses:
         '204':
           description: Deleted. No body.
@@ -434,7 +591,9 @@ paths:
       tags: [Mix sessions]
       operationId: listMixSessions
       summary: Your mix journal
-      description: Your sessions only, newest `startedAt` first, each with a summary of both tracks.
+      description: |
+        Your sessions only, newest `startedAt` first, each with a summary of both tracks
+        and `recording`, the session's mix recording or null.
       responses:
         '200':
           description: Your mix sessions.
@@ -456,10 +615,42 @@ paths:
                     title: Clarity
                     artist: Mr Smith
                     artworkUrl: null
+                    deleted: false
                   trackB:
                     title: Late Night Edit
                     artist: dj_lagway
                     artworkUrl: null
+                    deleted: false
+                  recording:
+                    id: 5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b
+                    title: Clarity × Late Night Edit
+                    artist: dj_lagway
+                    album: null
+                    duration: 336
+                    fileUrl: /uploads/5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b.webm
+                    artworkUrl: null
+                    ownerId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                    source: mix
+                    inLibrary: false
+                    mixSessionId: 9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a
+                - id: 1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d
+                  userId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                  trackAId: 7f6e5d4c-3b2a-4190-8f7e-6d5c4b3a2918
+                  trackBId: starter-clarity
+                  startedAt: '2026-11-29T21:15:00.000Z'
+                  endedAt: '2026-11-29T21:18:30.000Z'
+                  effectUsed: echo
+                  trackA:
+                    title: Old Demo
+                    artist: dj_lagway
+                    artworkUrl: null
+                    deleted: true
+                  trackB:
+                    title: Clarity
+                    artist: Mr Smith
+                    artworkUrl: null
+                    deleted: false
+                  recording: null
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -471,7 +662,8 @@ paths:
       operationId: createMixSession
       summary: Log a mix session
       description: |
-        Both tracks must be starter tracks or your own uploads. They may be the same track.
+        Both tracks must be starter tracks or your own uploads or mix recordings. They may
+        be the same track.
         Beginners may only log `lowpass` (or no effect). The client sends this with
         `keepalive` when the tab closes, so it must stay a small JSON request.
       requestBody:
@@ -510,6 +702,36 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /mix-sessions/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: A mix session id.
+        schema:
+          type: string
+          minLength: 1
+        example: 9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a
+    delete:
+      tags: [Mix sessions]
+      operationId: deleteMixSession
+      summary: Delete a journal entry
+      description: |
+        Deletes the session and its recording (the mix track and its audio file), even if
+        the recording was added to the library. Permanent. The tracks that were mixed are
+        not affected.
+      responses:
+        '204':
+          description: Deleted. No body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '404':
+          $ref: '#/components/responses/MixSessionNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
   /settings:
     get:
       tags: [Settings]
@@ -533,7 +755,8 @@ paths:
         A partial update despite the verb: send only the fields to change. Unknown fields
         are ignored, and `{}` changes nothing. Returns every setting after the change.
 
-        Beginners may only send `preferredEffect: "lowpass"`. Anything else is a 403.
+        Beginners may only send `preferredEffect: "lowpass"` and `recordSessions`.
+        Anything else is a 403.
       requestBody:
         required: true
         content:
@@ -677,6 +900,14 @@ components:
             $ref: '#/components/schemas/Error'
           example:
             error: Track not found
+    MixSessionNotFound:
+      description: No such mix session, or it belongs to another user.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Mix session not found
     ServerError:
       description: Something went wrong on the server, usually the database.
       content:
@@ -725,6 +956,7 @@ components:
             swapHands: false
             mirrored: true
             smoothing: 0.5
+            recordSessions: true
     NoSuchFile:
       description: No such file. Express's default HTML page, not JSON.
       content:
@@ -754,6 +986,9 @@ components:
         fileUrl: /starter-tracks/Mr%20Smith%20-%20Clarity.mp3
         artworkUrl: null
         ownerId: null
+        source: starter
+        inLibrary: true
+        mixSessionId: null
     UploadedTrack:
       value:
         id: 0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e
@@ -764,6 +999,35 @@ components:
         fileUrl: /uploads/0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e.mp3
         artworkUrl: null
         ownerId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+        source: upload
+        inLibrary: true
+        mixSessionId: null
+    MixTrack:
+      value:
+        id: 5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b
+        title: Clarity × Late Night Edit
+        artist: dj_lagway
+        album: null
+        duration: 336
+        fileUrl: /uploads/5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b.webm
+        artworkUrl: null
+        ownerId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+        source: mix
+        inLibrary: false
+        mixSessionId: 9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a
+    MixTrackInLibrary:
+      value:
+        id: 5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b
+        title: Friday warm-up
+        artist: dj_lagway
+        album: null
+        duration: 336
+        fileUrl: /uploads/5e4d3c2b-1a0f-4e9d-8c7b-6a5f4e3d2c1b.webm
+        artworkUrl: null
+        ownerId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+        source: mix
+        inLibrary: true
+        mixSessionId: 9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a
 
   schemas:
     Error:
@@ -912,6 +1176,56 @@ components:
         ownerId:
           type: [string, 'null']
           description: Null for starter tracks (read-only, shared by everyone); otherwise the uploader's user id.
+        source:
+          $ref: '#/components/schemas/TrackSource'
+        inLibrary:
+          type: boolean
+          description: |
+            Whether the track is listed by `GET /tracks`. Always true for
+            starter tracks and uploads. Mix recordings start false.
+        mixSessionId:
+          type: [string, 'null']
+          description: For a mix recording, the session it recorded. Null otherwise.
+
+    TrackSource:
+      type: string
+      enum: [starter, upload, mix]
+      description: |
+        Where a track came from. `starter`: the shared starter library,
+        read-only. `upload`: a file the user uploaded. `mix`: a recording of one of the user's
+        mix sessions.
+
+    TrackUpdate:
+      type: object
+      description: Any subset of these fields. Unknown fields are ignored.
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        inLibrary:
+          type: boolean
+          description: Mix recordings only.
+
+    RecordingUploadForm:
+      type: object
+      required: [file, mixSessionId, duration]
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: The recording, as MediaRecorder produced it. 100 MB at most.
+        mixSessionId:
+          type: string
+          description: One of your mix sessions that has no recording yet.
+        duration:
+          type: integer
+          minimum: 1
+          description: Length in whole seconds, measured by the client.
+        title:
+          type: string
+          maxLength: 200
+          description: Defaults to `<track A title> × <track B title>`.
 
     TrackUploadForm:
       type: object
@@ -987,6 +1301,11 @@ components:
           type: string
         artworkUrl:
           type: [string, 'null']
+        deleted:
+          type: boolean
+          description: |
+            Planned (1.1). True when the track has since been deleted. `title` and `artist`
+            are what it had when the session was logged.
 
     MixSessionWithTracks:
       allOf:
@@ -998,6 +1317,11 @@ components:
               $ref: '#/components/schemas/MixSessionTrack'
             trackB:
               $ref: '#/components/schemas/MixSessionTrack'
+            recording:
+              description: The session's mix recording (`source` is `mix`), or null.
+              oneOf:
+                - $ref: '#/components/schemas/Track'
+                - type: 'null'
 
     UserSettings:
       type: object
@@ -1024,6 +1348,10 @@ components:
           minimum: 0
           maximum: 1
           description: Hand-tracking smoothing, 0 (raw) to 1 (heaviest). Default 0.5.
+        recordSessions:
+          type: boolean
+          description: |
+            Record each mix session and save it to the journal. Default true.
 
     UserSettingsUpdate:
       type: object
@@ -1043,3 +1371,6 @@ components:
           type: number
           minimum: 0
           maximum: 1
+        recordSessions:
+          type: boolean
+          description: Beginners may change this.
