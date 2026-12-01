@@ -108,9 +108,16 @@ client follows the same rules so Beginners never hit a 403.
 
 | Hand | Movement | Controls |
 | --- | --- | --- |
-| Right | Left / right | Crossfade between deck A and deck B |
+| Right | Left / right | Crossfade between deck A and deck B. The full sweep happens across the middle half of the frame |
 | Left | Up / down | Master volume (raise for louder) |
 | Left | Thumb-to-index pinch | The active effect. An open hand means no effect, a closed pinch means the strongest effect |
+| Left | Fist / open palm | Pause / play deck A. Volume and effect hold while the fist is closed |
+| Right | Fist / open palm | Pause / play deck B |
+
+Play and pause fire only when a hand switches between a fist and an open palm, and the new
+shape has to hold for about 200 ms. Keeping a hand open does nothing, so crossfading never
+restarts a deck. The first shape seen after calibration is only remembered: to start a paused
+deck, close that hand into a fist, then open it. Pausing keeps the track's position.
 
 What the pinch does for each effect:
 

@@ -12,7 +12,7 @@ import {
 import { useAuth } from '../auth/AuthContext';
 import { AudioEngine } from '../audio/engine';
 import { EFFECTS, isEffect, type Effect } from '../audio/effects';
-import type { DeckInfo } from '../audio/deck';
+import type { Deck, DeckInfo } from '../audio/deck';
 import { DEFAULT_CONTROL_STATE, type ControlState } from '../control/types';
 import { MixSessionTracker } from '../control/mixSession';
 import { applyRoleLimits } from '../control/limits';
@@ -20,6 +20,9 @@ import { LatencyTracker, type LatencySnapshot } from '../metrics/latency';
 import { HandTracker } from '../tracking/handTracker';
 import {
   DEFAULT_MAPPING,
+  PoseSwitch,
+  handPoses,
+  type DeckAction,
   mapHands,
   mergeControl,
   type HandSample,
@@ -67,6 +70,11 @@ type TrackingPatch = Partial<Pick<UserSettings, 'swapHands' | 'mirrored' | 'smoo
 /** Wait this long after the last tracking-settings change before saving. */
 const SETTINGS_SAVE_DEBOUNCE_MS = 600;
 
+function runDeckAction(deck: Deck, action: DeckAction): void {
+  if (action === 'play') deck.play();
+  else deck.pause();
+}
+
 const NO_WARNINGS: HandWarnings = { right: false, left: false };
 
 /** UI refresh rate. Display is decoupled from the control path on purpose. */
@@ -99,6 +107,8 @@ export default function DjSpike() {
   const gesturesActiveRef = useRef(false);
   const calibrationRef = useRef<CalibrationState>(EMPTY_CALIBRATION);
   const presenceRef = useRef(new HandPresence(0));
+  // Fist pauses / open palm plays: left hand = deck A, right hand = deck B.
+  const poseSwitchRef = useRef({ A: new PoseSwitch(), B: new PoseSwitch() });
 
   // Journal logging. Which track id each deck actually holds (set once loaded),
   // and the session bookkeeping itself. tokenRef lets the unmount/pagehide
@@ -270,10 +280,22 @@ export default function DjSpike() {
           if (!isCalibrated(calibrationRef.current)) return;
           gesturesActiveRef.current = true;
           presenceRef.current.reset(performance.now());
+          poseSwitchRef.current.A.reset();
+          poseSwitchRef.current.B.reset();
         }
 
         const now = performance.now();
         presenceRef.current.record(visibleHands(detected, mappingRef.current), now);
+
+        // Transport straight on the decks, like control: no React in the path.
+        // play()/pause() are no-ops when already in that state.
+        const poses = handPoses(detected, mappingRef.current);
+        const e = engineRef.current;
+        const actionA = poseSwitchRef.current.A.update(poses.left, now);
+        const actionB = poseSwitchRef.current.B.update(poses.right, now);
+        if (e && actionA) runDeckAction(e.deckA, actionA);
+        if (e && actionB) runDeckAction(e.deckB, actionB);
+
         const raw = mapHands(detected, mappingRef.current);
         const f = filtersRef.current;
 
@@ -305,6 +327,8 @@ export default function DjSpike() {
     setCameraOn(false);
     calibrationRef.current = EMPTY_CALIBRATION;
     setCalibration(EMPTY_CALIBRATION);
+    poseSwitchRef.current.A.reset();
+    poseSwitchRef.current.B.reset();
     handsRef.current = [];
     setHands([]);
     const f = filtersRef.current;
@@ -597,7 +621,7 @@ export default function DjSpike() {
 
       <p className="mt-6 text-sm text-neutral-500">
         Right hand left/right: crossfade. Left hand up/down: volume. Left thumb-to-index pinch:
-        filter.
+        effect. Fist pauses, open palm plays: left hand for deck A, right hand for deck B.
       </p>
 
       {isExperienced && (

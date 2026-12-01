@@ -26,9 +26,24 @@ export interface HandSample {
 export const LM = {
   WRIST: 0,
   THUMB_TIP: 4,
+  INDEX_PIP: 6,
   INDEX_TIP: 8,
   MIDDLE_MCP: 9,
+  MIDDLE_PIP: 10,
+  MIDDLE_TIP: 12,
+  RING_PIP: 14,
+  RING_TIP: 16,
+  PINKY_PIP: 18,
+  PINKY_TIP: 20,
 } as const;
+
+/** [tip, middle joint (PIP)] for each finger used by pose detection. Thumb excluded. */
+const FINGERS: readonly (readonly [number, number])[] = [
+  [LM.INDEX_TIP, LM.INDEX_PIP],
+  [LM.MIDDLE_TIP, LM.MIDDLE_PIP],
+  [LM.RING_TIP, LM.RING_PIP],
+  [LM.PINKY_TIP, LM.PINKY_PIP],
+];
 
 export interface MappingOptions {
   /**
@@ -114,6 +129,119 @@ export function roleOf(hand: HandSample, opts: MappingOptions): HandRole {
   return effective ? 'crossfade' : 'volumeAndFilter';
 }
 
+// ---- Hand pose: fist / open palm ------------------------------------------
+
+export type HandPose = 'fist' | 'open' | 'unknown';
+
+/**
+ * A finger counts as curled when its tip is closer to the wrist than its middle
+ * joint is. Measured in hand spans, like pinchAperture, so it holds at any
+ * distance from the camera.
+ */
+export const FIST_CURL_MAX = 0;
+/** A finger counts as extended when its tip is this many spans beyond its middle joint. */
+export const OPEN_EXTEND_MIN = 0.2;
+/**
+ * Curled fingers needed for a fist. Three of four rather than all four, so one
+ * misplaced landmark (usually the pinky) doesn't hide a real fist. A thumb-to-
+ * index pinch curls at most the index, so it never reads as a fist.
+ */
+export const FIST_MIN_CURLED = 3;
+
+/**
+ * Per-finger curl in hand spans: tip-to-wrist minus middle-joint-to-wrist.
+ * Negative = curled into the palm, clearly positive = extended.
+ */
+export function fingerCurls(landmarks: Point[]): number[] | null {
+  if (landmarks.length <= LM.PINKY_TIP) return null;
+  const wrist = landmarks[LM.WRIST];
+  const span = distance(wrist, landmarks[LM.MIDDLE_MCP]);
+  if (span <= 0) return null;
+  return FINGERS.map(
+    ([tip, pip]) => (distance(landmarks[tip], wrist) - distance(landmarks[pip], wrist)) / span,
+  );
+}
+
+/**
+ * Classify one frame's hand shape. Anything between a clear fist and a clearly
+ * open palm (a relaxed hand, a pinch) is 'unknown', which never triggers
+ * anything. That dead zone is what stops a half-closed hand from flapping.
+ */
+export function detectPose(landmarks: Point[]): HandPose {
+  const curls = fingerCurls(landmarks);
+  if (!curls) return 'unknown';
+  if (curls.filter((c) => c < FIST_CURL_MAX).length >= FIST_MIN_CURLED) return 'fist';
+  if (curls.every((c) => c > OPEN_EXTEND_MIN)) return 'open';
+  return 'unknown';
+}
+
+export interface HandPoses {
+  /** Pose of the hand in the left role (volume + filter, controls deck A), or null if not visible. */
+  left: HandPose | null;
+  /** Pose of the hand in the right role (crossfade, controls deck B), or null if not visible. */
+  right: HandPose | null;
+}
+
+/** Pose per role this frame. Roles follow swapHands, like everything else. */
+export function handPoses(hands: HandSample[], opts: MappingOptions = DEFAULT_MAPPING): HandPoses {
+  const out: HandPoses = { left: null, right: null };
+  for (const hand of hands) {
+    if (hand.landmarks.length <= LM.MIDDLE_MCP) continue;
+    const pose = detectPose(hand.landmarks);
+    if (roleOf(hand, opts) === 'crossfade') out.right = pose;
+    else out.left = pose;
+  }
+  return out;
+}
+
+/** How long a new pose must hold before it counts. */
+export const POSE_HOLD_MS = 200;
+
+export type DeckAction = 'play' | 'pause';
+
+/**
+ * Turns one hand's per-frame poses into play/pause actions, firing only when the
+ * hand switches between fist and open and the new pose has held POSE_HOLD_MS.
+ *
+ * Holding a pose does nothing after the first switch: the right hand stays open
+ * the whole time it crossfades, and must not re-trigger play every frame.
+ * 'unknown' and a missing hand (null) neither trigger nor forget the last pose.
+ * The first pose seen after a reset is only remembered, never acted on, so
+ * raising an open hand doesn't start a deck by surprise.
+ */
+export class PoseSwitch {
+  private committed: 'fist' | 'open' | null = null;
+  private candidate: 'fist' | 'open' | null = null;
+  private since = 0;
+
+  update(pose: HandPose | null, now: number): DeckAction | null {
+    if (pose !== 'fist' && pose !== 'open') {
+      this.candidate = null;
+      return null;
+    }
+    if (pose === this.committed) {
+      this.candidate = null;
+      return null;
+    }
+    if (pose !== this.candidate) {
+      this.candidate = pose;
+      this.since = now;
+    }
+    if (now - this.since < POSE_HOLD_MS) return null;
+
+    const isFirst = this.committed === null;
+    this.committed = pose;
+    this.candidate = null;
+    if (isFirst) return null;
+    return pose === 'fist' ? 'pause' : 'play';
+  }
+
+  reset(): void {
+    this.committed = null;
+    this.candidate = null;
+  }
+}
+
 /**
  * Map the current frame's hands onto whichever parameters they determine.
  *
@@ -134,6 +262,9 @@ export function mapHands(
     if (roleOf(hand, opts) === 'crossfade') {
       out.crossfade = normalize(toScreenX(wrist.x, opts.mirrored), opts.crossfadeMin, opts.crossfadeMax);
     } else {
+      // A left fist pauses deck A. A fist also reads as a closed pinch, so
+      // holding the last volume and cutoff keeps the pause from muffling deck B.
+      if (detectPose(hand.landmarks) === 'fist') continue;
       // Image y grows downward; a raised hand should mean louder, so invert.
       out.volume = clamp01(1 - wrist.y);
       out.cutoff = pinchAperture(hand.landmarks, opts);
