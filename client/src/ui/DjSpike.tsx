@@ -14,6 +14,7 @@ import { EFFECTS, isEffect, type Effect } from '../audio/effects';
 import type { DeckInfo } from '../audio/deck';
 import { DEFAULT_CONTROL_STATE, type ControlState } from '../control/types';
 import { MixSessionTracker } from '../control/mixSession';
+import { applyRoleLimits } from '../control/limits';
 import { LatencyTracker, type LatencySnapshot } from '../metrics/latency';
 import { HandTracker } from '../tracking/handTracker';
 import {
@@ -23,7 +24,7 @@ import {
   type HandSample,
   type MappingOptions,
 } from '../tracking/mapping';
-import { DEFAULT_ONE_EURO, OneEuroFilter, type OneEuroOptions } from '../tracking/oneEuro';
+import { BEGINNER_ONE_EURO, OneEuroFilter, smoothingToOneEuro } from '../tracking/oneEuro';
 import {
   EMPTY_CALIBRATION,
   isCalibrated,
@@ -105,7 +106,8 @@ export default function DjSpike() {
 
   const [control, setControl] = useState<ControlState>({ ...DEFAULT_CONTROL_STATE });
   const [mapping /* , setMapping: hidden until next sprint */] = useState<MappingOptions>({ ...DEFAULT_MAPPING });
-  const [smoothing /* , setSmoothing: hidden until next sprint */] = useState<OneEuroOptions>({ ...DEFAULT_ONE_EURO });
+  /** The stored 0..1 smoothing setting (Experienced only; see smoothingToOneEuro). */
+  const [smoothing /* , setSmoothing: hidden until next sprint */] = useState(0.5);
   const [hands, setHands] = useState<HandSample[]>([]);
   const [deckA, setDeckA] = useState<DeckInfo>(EMPTY_DECK);
   const [deckB, setDeckB] = useState<DeckInfo>(EMPTY_DECK);
@@ -122,6 +124,11 @@ export default function DjSpike() {
 
   // Effect picker (Experienced only).
   const [isExperienced, setIsExperienced] = useState(false);
+  /**
+   * Read by pushControl on every update. Starts false, so Beginner limits apply
+   * until /auth/me says otherwise: the safe default.
+   */
+  const isExperiencedRef = useRef(false);
   const [effect, setEffect] = useState<Effect>('lowpass');
   /** Mirrors `effect` so a lazily created engine starts on the right one. */
   const effectRef = useRef<Effect>('lowpass');
@@ -159,17 +166,24 @@ export default function DjSpike() {
     mappingRef.current = mapping;
   }, [mapping]);
 
+  // Beginners get fixed, heavier smoothing; Experienced users choose their own.
   useEffect(() => {
+    const options = isExperienced ? smoothingToOneEuro(smoothing) : BEGINNER_ONE_EURO;
     const f = filtersRef.current;
-    f.crossfade.setOptions(smoothing);
-    f.volume.setOptions(smoothing);
-    f.cutoff.setOptions(smoothing);
-  }, [smoothing]);
+    f.crossfade.setOptions(options);
+    f.volume.setOptions(options);
+    f.cutoff.setOptions(options);
+  }, [isExperienced, smoothing]);
 
-  /** The single point where control reaches audio, from either producer. */
+  /**
+   * The single point where control reaches audio, from either producer. Role
+   * limits apply here, after mapping and smoothing, so gestures and sliders are
+   * held to the same Beginner safety range.
+   */
   const pushControl = useCallback((next: ControlState) => {
-    controlRef.current = next;
-    engineRef.current?.apply(next);
+    const limited = applyRoleLimits(next, isExperiencedRef.current ? 'Experienced' : 'Beginner');
+    controlRef.current = limited;
+    engineRef.current?.apply(limited);
   }, []);
 
   const onManualControl = useCallback(
@@ -286,7 +300,10 @@ export default function DjSpike() {
       .then(([me, settings]) => {
         if (cancelled) return;
         const experienced = me.role === 'Experienced';
+        isExperiencedRef.current = experienced;
         setIsExperienced(experienced);
+        // Re-limit whatever is current, in case the role just changed.
+        pushControl(controlRef.current);
         setUserId(me.id);
         if (!experienced && !hasDismissedOnboarding(me.id)) setShowOnboarding(true);
         // Beginners are lowpass-only (the server enforces this too), so a saved
@@ -298,7 +315,7 @@ export default function DjSpike() {
     return () => {
       cancelled = true;
     };
-  }, [token, selectEffect]);
+  }, [token, selectEffect, pushControl]);
 
   const changeEffect = useCallback(
     async (next: Effect) => {
