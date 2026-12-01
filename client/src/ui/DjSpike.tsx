@@ -7,6 +7,7 @@ import {
   postMixSession,
   updateSettings,
   type Track,
+  type UserSettings,
 } from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { AudioEngine } from '../audio/engine';
@@ -37,7 +38,7 @@ import { DeckPanel } from './DeckPanel';
 import { LatencyHUD } from './LatencyHUD';
 import { OnboardingOverlay } from './OnboardingOverlay';
 import { hasDismissedOnboarding, rememberOnboardingDismissed } from './onboarding';
-import { MixControls /* , TrackingSettings: hidden until next sprint */ } from './ManualControls';
+import { MixControls, TrackingSettings } from './ManualControls';
 
 type DeckId = 'A' | 'B';
 
@@ -58,6 +59,11 @@ const EMPTY_SNAPSHOT: LatencySnapshot = {
   outputLatencyMs: 0,
   pipelineMeasurable: false,
 };
+
+type TrackingPatch = Partial<Pick<UserSettings, 'swapHands' | 'mirrored' | 'smoothing'>>;
+
+/** Wait this long after the last tracking-settings change before saving. */
+const SETTINGS_SAVE_DEBOUNCE_MS = 600;
 
 /** UI refresh rate. Display is decoupled from the control path on purpose. */
 const UI_TICK_MS = 50;
@@ -105,9 +111,9 @@ export default function DjSpike() {
   });
 
   const [control, setControl] = useState<ControlState>({ ...DEFAULT_CONTROL_STATE });
-  const [mapping /* , setMapping: hidden until next sprint */] = useState<MappingOptions>({ ...DEFAULT_MAPPING });
+  const [mapping, setMapping] = useState<MappingOptions>({ ...DEFAULT_MAPPING });
   /** The stored 0..1 smoothing setting (Experienced only; see smoothingToOneEuro). */
-  const [smoothing /* , setSmoothing: hidden until next sprint */] = useState(0.5);
+  const [smoothing, setSmoothing] = useState(0.5);
   const [hands, setHands] = useState<HandSample[]>([]);
   const [deckA, setDeckA] = useState<DeckInfo>(EMPTY_DECK);
   const [deckB, setDeckB] = useState<DeckInfo>(EMPTY_DECK);
@@ -308,6 +314,11 @@ export default function DjSpike() {
         if (!experienced && !hasDismissedOnboarding(me.id)) setShowOnboarding(true);
         // Beginners are lowpass-only (the server enforces this too), so a saved
         // preference from an earlier Experienced stint must not leak through.
+        // Tracking settings are Experienced-only too: Beginners keep the defaults.
+        if (experienced && settings) {
+          setMapping((prev) => ({ ...prev, swapHands: settings.swapHands, mirrored: settings.mirrored }));
+          setSmoothing(settings.smoothing);
+        }
         const saved = settings?.preferredEffect;
         selectEffect(experienced && isEffect(saved) ? saved : 'lowpass');
       })
@@ -329,6 +340,62 @@ export default function DjSpike() {
     },
     [token, selectEffect],
   );
+
+  // Debounced PUT /settings for the tracking panel. Edits accumulate into one
+  // patch, so dragging the smoothing slider sends one request, not dozens.
+  const pendingSettingsRef = useRef<TrackingPatch>({});
+  const settingsTimerRef = useRef<number | undefined>(undefined);
+
+  const saveTrackingSettings = useCallback((keepalive = false) => {
+    window.clearTimeout(settingsTimerRef.current);
+    settingsTimerRef.current = undefined;
+    const patch = pendingSettingsRef.current;
+    pendingSettingsRef.current = {};
+    const t = tokenRef.current;
+    if (!t || Object.keys(patch).length === 0) return;
+    updateSettings(t, patch, { keepalive }).catch((error) => {
+      setStatus(error instanceof Error ? error.message : 'Could not save settings');
+    });
+  }, []);
+
+  const queueTrackingSettings = useCallback(
+    (patch: TrackingPatch) => {
+      if (!isExperiencedRef.current) return; // the server would 403 anyway
+      pendingSettingsRef.current = { ...pendingSettingsRef.current, ...patch };
+      window.clearTimeout(settingsTimerRef.current);
+      settingsTimerRef.current = window.setTimeout(saveTrackingSettings, SETTINGS_SAVE_DEBOUNCE_MS);
+    },
+    [saveTrackingSettings],
+  );
+
+  const onMapping = useCallback(
+    (next: Partial<MappingOptions>) => {
+      setMapping((prev) => ({ ...prev, ...next }));
+      const patch: TrackingPatch = {};
+      if (next.swapHands !== undefined) patch.swapHands = next.swapHands;
+      if (next.mirrored !== undefined) patch.mirrored = next.mirrored;
+      queueTrackingSettings(patch);
+    },
+    [queueTrackingSettings],
+  );
+
+  const onSmoothing = useCallback(
+    (next: number) => {
+      setSmoothing(next);
+      queueTrackingSettings({ smoothing: next });
+    },
+    [queueTrackingSettings],
+  );
+
+  // Don't drop an edit made just before leaving the page or the mix screen.
+  useEffect(() => {
+    const onPageHide = () => saveTrackingSettings(true);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      saveTrackingSettings(true);
+    };
+  }, [saveTrackingSettings]);
 
   const dismissOnboarding = useCallback(() => {
     setShowOnboarding(false);
@@ -500,6 +567,20 @@ export default function DjSpike() {
         Right hand left/right: crossfade. Left hand up/down: volume. Left thumb-to-index pinch:
         filter.
       </p>
+
+      {isExperienced && (
+        <details className="mt-6 border-t border-neutral-200 pt-4">
+          <summary className="cursor-pointer text-sm font-medium">Hand tracking settings</summary>
+          <div className="mt-4 max-w-md">
+            <TrackingSettings
+              mapping={mapping}
+              onMapping={onMapping}
+              smoothing={smoothing}
+              onSmoothing={onSmoothing}
+            />
+          </div>
+        </details>
+      )}
 
       <details className="mt-4 border-t border-neutral-200 pt-4">
         <summary className="cursor-pointer text-sm font-medium">Latency</summary>

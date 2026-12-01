@@ -215,11 +215,13 @@ export async function fetchSettings(token: string): Promise<UserSettings> {
 export async function updateSettings(
   token: string,
   patch: Partial<Pick<UserSettings, 'preferredEffect' | 'gestureSensitivity' | 'swapHands' | 'mirrored' | 'smoothing'>>,
+  { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<UserSettings> {
   const res = await fetch('/settings', {
     method: 'PUT',
     headers: { ...authHeader(token), 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
+    keepalive,
   });
   if (!res.ok) throw new Error(await errorMessage(res, 'Failed to save settings'));
   return res.json();
