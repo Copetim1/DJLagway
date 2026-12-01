@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ONE_EURO, OneEuroFilter } from './oneEuro';
+import { BEGINNER_ONE_EURO, DEFAULT_ONE_EURO, OneEuroFilter, smoothingToOneEuro } from './oneEuro';
 
 /** Feed a signal at a fixed rate and collect the filtered output. */
 function run(
@@ -69,5 +69,34 @@ describe('OneEuroFilter', () => {
     const out = run(filter, Array(30).fill(1).map((_, i) => (i === 0 ? 0 : 1)));
     // A very low cutoff must move slowly toward the step.
     expect(out[out.length - 1]).toBeLessThan(0.9);
+  });
+});
+
+describe('smoothingToOneEuro', () => {
+  it('gives the defaults at the server default of 0.5', () => {
+    const o = smoothingToOneEuro(0.5);
+    expect(o.minCutoff).toBeCloseTo(DEFAULT_ONE_EURO.minCutoff);
+    expect(o.beta).toBeCloseTo(DEFAULT_ONE_EURO.beta);
+    expect(o.dCutoff).toBe(DEFAULT_ONE_EURO.dCutoff);
+  });
+
+  it('smooths harder as the setting rises', () => {
+    const light = smoothingToOneEuro(0);
+    const heavy = smoothingToOneEuro(1);
+    expect(heavy.minCutoff).toBeLessThan(light.minCutoff);
+    expect(heavy.beta).toBeLessThan(light.beta);
+  });
+
+  it('stays positive and clamps bad input', () => {
+    expect(smoothingToOneEuro(-5)).toEqual(smoothingToOneEuro(0));
+    expect(smoothingToOneEuro(5)).toEqual(smoothingToOneEuro(1));
+    expect(smoothingToOneEuro(Number.NaN)).toEqual(smoothingToOneEuro(0.5));
+    expect(smoothingToOneEuro(1).minCutoff).toBeGreaterThan(0);
+  });
+});
+
+describe('BEGINNER_ONE_EURO', () => {
+  it('smooths more heavily than the default', () => {
+    expect(BEGINNER_ONE_EURO.minCutoff).toBeLessThan(DEFAULT_ONE_EURO.minCutoff);
   });
 });

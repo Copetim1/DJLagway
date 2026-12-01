@@ -159,6 +159,32 @@ export async function fetchMixSessions(token: string): Promise<MixSession[]> {
   return res.json();
 }
 
+export interface NewMixSession {
+  trackAId: string;
+  trackBId: string;
+  effectUsed: string;
+  startedAt: string;
+  endedAt: string;
+}
+
+/**
+ * POST /mix-sessions. Pass keepalive when the page is going away (pagehide):
+ * the browser then finishes the request even after the document is gone.
+ */
+export async function postMixSession(
+  token: string,
+  session: NewMixSession,
+  { keepalive = false }: { keepalive?: boolean } = {},
+): Promise<void> {
+  const res = await fetch('/mix-sessions', {
+    method: 'POST',
+    headers: { ...authHeader(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify(session),
+    keepalive,
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to save mix session'));
+}
+
 // ---- Auth / profile -----------------------------------------------------
 
 export async function fetchMe(token: string): Promise<User> {
@@ -189,11 +215,13 @@ export async function fetchSettings(token: string): Promise<UserSettings> {
 export async function updateSettings(
   token: string,
   patch: Partial<Pick<UserSettings, 'preferredEffect' | 'gestureSensitivity' | 'swapHands' | 'mirrored' | 'smoothing'>>,
+  { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<UserSettings> {
   const res = await fetch('/settings', {
     method: 'PUT',
     headers: { ...authHeader(token), 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
+    keepalive,
   });
   if (!res.ok) throw new Error(await errorMessage(res, 'Failed to save settings'));
   return res.json();

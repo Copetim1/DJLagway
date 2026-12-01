@@ -46,6 +46,42 @@ export const DEFAULT_ONE_EURO: OneEuroOptions = {
   dCutoff: 1,
 };
 
+/**
+ * Heavier smoothing for Beginners: a lower minCutoff steadies a resting hand
+ * at the cost of a little lag, which matters less than jitter when learning.
+ */
+export const BEGINNER_ONE_EURO: OneEuroOptions = {
+  minCutoff: 0.8,
+  beta: DEFAULT_ONE_EURO.beta,
+  dCutoff: DEFAULT_ONE_EURO.dCutoff,
+};
+
+/**
+ * Ranges for the single 0..1 "smoothing" user setting. Each end is interpolated
+ * geometrically, and the ranges are chosen so their geometric midpoints are the
+ * defaults: smoothing = 0.5 (the server's default) gives DEFAULT_ONE_EURO.
+ */
+const MIN_CUTOFF_LIGHT = 5;
+const MIN_CUTOFF_HEAVY = (DEFAULT_ONE_EURO.minCutoff * DEFAULT_ONE_EURO.minCutoff) / MIN_CUTOFF_LIGHT;
+const BETA_LIGHT = 0.04;
+const BETA_HEAVY = (DEFAULT_ONE_EURO.beta * DEFAULT_ONE_EURO.beta) / BETA_LIGHT;
+
+const geo = (from: number, to: number, t: number): number => from * Math.pow(to / from, t);
+
+/**
+ * Map the stored 0..1 smoothing setting onto One Euro options.
+ * 0 = light (responsive, more jitter), 1 = heavy (steady, more lag). Both knobs
+ * move together: heavier smoothing lowers minCutoff and beta.
+ */
+export function smoothingToOneEuro(smoothing: number): OneEuroOptions {
+  const t = Number.isFinite(smoothing) ? Math.min(1, Math.max(0, smoothing)) : 0.5;
+  return {
+    minCutoff: geo(MIN_CUTOFF_LIGHT, MIN_CUTOFF_HEAVY, t),
+    beta: geo(BETA_LIGHT, BETA_HEAVY, t),
+    dCutoff: DEFAULT_ONE_EURO.dCutoff,
+  };
+}
+
 const alphaFor = (cutoff: number, dt: number): number => {
   const tau = 1 / (2 * Math.PI * cutoff);
   return 1 / (1 + tau / dt);

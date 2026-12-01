@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchMe, fetchSettings, fetchTracks, fetchTrackAudio, updateSettings, type Track } from '../api';
+import {
+  fetchMe,
+  fetchSettings,
+  fetchTracks,
+  fetchTrackAudio,
+  postMixSession,
+  updateSettings,
+  type Track,
+  type UserSettings,
+} from '../api';
 import { useAuth } from '../auth/AuthContext';
 import { AudioEngine } from '../audio/engine';
+import { EFFECTS, isEffect, type Effect } from '../audio/effects';
 import type { DeckInfo } from '../audio/deck';
 import { DEFAULT_CONTROL_STATE, type ControlState } from '../control/types';
+import { MixSessionTracker } from '../control/mixSession';
+import { applyRoleLimits } from '../control/limits';
 import { LatencyTracker, type LatencySnapshot } from '../metrics/latency';
 import { HandTracker } from '../tracking/handTracker';
 import {
@@ -13,19 +25,24 @@ import {
   type HandSample,
   type MappingOptions,
 } from '../tracking/mapping';
-import { DEFAULT_ONE_EURO, OneEuroFilter, type OneEuroOptions } from '../tracking/oneEuro';
+import { BEGINNER_ONE_EURO, OneEuroFilter, smoothingToOneEuro } from '../tracking/oneEuro';
+import {
+  EMPTY_CALIBRATION,
+  isCalibrated,
+  updateCalibration,
+  visibleHands,
+  type CalibrationState,
+} from '../tracking/calibration';
+import { HandPresence, type HandWarnings } from '../tracking/handPresence';
+import { CalibrationChecklist } from './CalibrationChecklist';
 import { CameraView } from './CameraView';
 import { DeckPanel } from './DeckPanel';
 import { LatencyHUD } from './LatencyHUD';
-import { MixControls /* , TrackingSettings: hidden until next sprint */ } from './ManualControls';
+import { OnboardingOverlay } from './OnboardingOverlay';
+import { hasDismissedOnboarding, rememberOnboardingDismissed } from './onboarding';
+import { MixControls, TrackingSettings } from './ManualControls';
 
 type DeckId = 'A' | 'B';
-
-// Andrew owns the engine's audio-side effect switching. The picker calls
-// engine.setEffect(effect) when that method exists, and otherwise no-ops; either
-// way the chosen effect is persisted to /settings.
-type Effect = 'lowpass' | 'highpass' | 'echo';
-type EffectCapableEngine = AudioEngine & { setEffect?: (effect: Effect) => void };
 
 const EMPTY_DECK: DeckInfo = {
   name: '',
@@ -45,7 +62,12 @@ const EMPTY_SNAPSHOT: LatencySnapshot = {
   pipelineMeasurable: false,
 };
 
-const EFFECT_OPTIONS: Effect[] = ['lowpass', 'highpass', 'echo'];
+type TrackingPatch = Partial<Pick<UserSettings, 'swapHands' | 'mirrored' | 'smoothing'>>;
+
+/** Wait this long after the last tracking-settings change before saving. */
+const SETTINGS_SAVE_DEBOUNCE_MS = 600;
+
+const NO_WARNINGS: HandWarnings = { right: false, left: false };
 
 /** UI refresh rate. Display is decoupled from the control path on purpose. */
 const UI_TICK_MS = 50;
@@ -70,7 +92,23 @@ export default function DjSpike() {
   const controlRef = useRef<ControlState>({ ...DEFAULT_CONTROL_STATE });
   const mappingRef = useRef<MappingOptions>({ ...DEFAULT_MAPPING });
   const handsRef = useRef<HandSample[]>([]);
+  /**
+   * True only while gestures drive audio: camera on AND calibration passed. The
+   * frame callback reads this; manual sliders are locked out while it is set.
+   */
   const gesturesActiveRef = useRef(false);
+  const calibrationRef = useRef<CalibrationState>(EMPTY_CALIBRATION);
+  const presenceRef = useRef(new HandPresence(0));
+
+  // Journal logging. Which track id each deck actually holds (set once loaded),
+  // and the session bookkeeping itself. tokenRef lets the unmount/pagehide
+  // handlers post without re-subscribing every time the token changes.
+  const loadedIdsRef = useRef<Record<DeckId, string | null>>({ A: null, B: null });
+  const sessionRef = useRef(new MixSessionTracker());
+  const tokenRef = useRef(token);
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
 
   // One filter per parameter: they move independently and must not share state.
   const filtersRef = useRef({
@@ -80,13 +118,17 @@ export default function DjSpike() {
   });
 
   const [control, setControl] = useState<ControlState>({ ...DEFAULT_CONTROL_STATE });
-  const [mapping /* , setMapping: hidden until next sprint */] = useState<MappingOptions>({ ...DEFAULT_MAPPING });
-  const [smoothing /* , setSmoothing: hidden until next sprint */] = useState<OneEuroOptions>({ ...DEFAULT_ONE_EURO });
+  const [mapping, setMapping] = useState<MappingOptions>({ ...DEFAULT_MAPPING });
+  /** The stored 0..1 smoothing setting (Experienced only; see smoothingToOneEuro). */
+  const [smoothing, setSmoothing] = useState(0.5);
   const [hands, setHands] = useState<HandSample[]>([]);
   const [deckA, setDeckA] = useState<DeckInfo>(EMPTY_DECK);
   const [deckB, setDeckB] = useState<DeckInfo>(EMPTY_DECK);
   const [snapshot, setSnapshot] = useState<LatencySnapshot>(EMPTY_SNAPSHOT);
+  const [cameraOn, setCameraOn] = useState(false);
   const [gesturesActive, setGesturesActive] = useState(false);
+  const [calibration, setCalibration] = useState<CalibrationState>(EMPTY_CALIBRATION);
+  const [handWarnings, setHandWarnings] = useState<HandWarnings>(NO_WARNINGS);
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -96,29 +138,66 @@ export default function DjSpike() {
 
   // Effect picker (Experienced only).
   const [isExperienced, setIsExperienced] = useState(false);
+  /**
+   * Read by pushControl on every update. Starts false, so Beginner limits apply
+   * until /auth/me says otherwise: the safe default.
+   */
+  const isExperiencedRef = useRef(false);
   const [effect, setEffect] = useState<Effect>('lowpass');
+  /** Mirrors `effect` so a lazily created engine starts on the right one. */
+  const effectRef = useRef<Effect>('lowpass');
+
+  // Beginner onboarding (PBI-13).
+  const [userId, setUserId] = useState<string | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
 
   const engine = (): AudioEngine => {
-    if (!engineRef.current) engineRef.current = new AudioEngine();
+    if (!engineRef.current) {
+      engineRef.current = new AudioEngine();
+      engineRef.current.setEffect(effectRef.current);
+    }
     return engineRef.current;
   };
+
+  /** End the current mix session, if any, and post it to the journal. */
+  const flushSession = useCallback((keepalive = false) => {
+    const payload = sessionRef.current.end(effectRef.current, Date.now());
+    const t = tokenRef.current;
+    if (!payload || !t) return;
+    postMixSession(t, payload, { keepalive }).catch((error) => {
+      console.error('Could not save mix session', error);
+    });
+  }, []);
+
+  const selectEffect = useCallback((next: Effect) => {
+    effectRef.current = next;
+    setEffect(next);
+    engineRef.current?.setEffect(next);
+  }, []);
 
   // Keep refs in step with the state the UI edits.
   useEffect(() => {
     mappingRef.current = mapping;
   }, [mapping]);
 
+  // Beginners get fixed, heavier smoothing; Experienced users choose their own.
   useEffect(() => {
+    const options = isExperienced ? smoothingToOneEuro(smoothing) : BEGINNER_ONE_EURO;
     const f = filtersRef.current;
-    f.crossfade.setOptions(smoothing);
-    f.volume.setOptions(smoothing);
-    f.cutoff.setOptions(smoothing);
-  }, [smoothing]);
+    f.crossfade.setOptions(options);
+    f.volume.setOptions(options);
+    f.cutoff.setOptions(options);
+  }, [isExperienced, smoothing]);
 
-  /** The single point where control reaches audio, from either producer. */
+  /**
+   * The single point where control reaches audio, from either producer. Role
+   * limits apply here, after mapping and smoothing, so gestures and sliders are
+   * held to the same Beginner safety range.
+   */
   const pushControl = useCallback((next: ControlState) => {
-    controlRef.current = next;
-    engineRef.current?.apply(next);
+    const limited = applyRoleLimits(next, isExperiencedRef.current ? 'Experienced' : 'Beginner');
+    controlRef.current = limited;
+    engineRef.current?.apply(limited);
   }, []);
 
   const onManualControl = useCallback(
@@ -134,10 +213,30 @@ export default function DjSpike() {
     const id = window.setInterval(() => {
       setControl({ ...controlRef.current });
       setHands(handsRef.current);
+      // Same object until something new ticks, so these rarely re-render.
+      setCalibration(calibrationRef.current);
+      setGesturesActive(gesturesActiveRef.current);
+      // Hand-lost warnings only mean something once gestures are in charge.
+      const warnings = gesturesActiveRef.current
+        ? presenceRef.current.warnings(performance.now())
+        : NO_WARNINGS;
+      setHandWarnings((prev) =>
+        prev.right === warnings.right && prev.left === warnings.left ? prev : warnings,
+      );
       const e = engineRef.current;
       if (e) {
-        setDeckA(e.deckA.info);
-        setDeckB(e.deckB.info);
+        const a = e.deckA.info;
+        const b = e.deckB.info;
+        setDeckA(a);
+        setDeckB(b);
+        sessionRef.current.observe(
+          {
+            trackAId: loadedIdsRef.current.A,
+            trackBId: loadedIdsRef.current.B,
+            playing: a.playing || b.playing,
+          },
+          Date.now(),
+        );
         setSnapshot(latencyRef.current.snapshot(e.outputLatencyMs));
       }
       if (handsRef.current.length > 0 || e?.deckA.info.playing || e?.deckB.info.playing) {
@@ -164,7 +263,17 @@ export default function DjSpike() {
         handsRef.current = detected;
         latencyRef.current.recordInference(inferenceMs);
 
+        // Calibration gate: until every checklist item has been seen once, the
+        // camera only watches. Audio stays on whatever the sliders last set.
+        if (!gesturesActiveRef.current) {
+          calibrationRef.current = updateCalibration(calibrationRef.current, detected, mappingRef.current);
+          if (!isCalibrated(calibrationRef.current)) return;
+          gesturesActiveRef.current = true;
+          presenceRef.current.reset(performance.now());
+        }
+
         const now = performance.now();
+        presenceRef.current.record(visibleHands(detected, mappingRef.current), now);
         const raw = mapHands(detected, mappingRef.current);
         const f = filtersRef.current;
 
@@ -179,8 +288,7 @@ export default function DjSpike() {
         latencyRef.current.recordPipeline(captureTime, performance.now());
       });
 
-      gesturesActiveRef.current = true;
-      setGesturesActive(true);
+      setCameraOn(true);
     } catch (error) {
       console.error(error);
       setStatus(error instanceof Error ? error.message : 'Failed to start gestures');
@@ -194,6 +302,9 @@ export default function DjSpike() {
     trackerRef.current = null;
     gesturesActiveRef.current = false;
     setGesturesActive(false);
+    setCameraOn(false);
+    calibrationRef.current = EMPTY_CALIBRATION;
+    setCalibration(EMPTY_CALIBRATION);
     handsRef.current = [];
     setHands([]);
     const f = filtersRef.current;
@@ -212,32 +323,101 @@ export default function DjSpike() {
       .then(([me, settings]) => {
         if (cancelled) return;
         const experienced = me.role === 'Experienced';
+        isExperiencedRef.current = experienced;
         setIsExperienced(experienced);
-        const saved = settings?.preferredEffect;
-        if (saved === 'lowpass' || saved === 'highpass' || saved === 'echo') {
-          setEffect(saved);
-          (engineRef.current as EffectCapableEngine | null)?.setEffect?.(saved);
+        // Re-limit whatever is current, in case the role just changed.
+        pushControl(controlRef.current);
+        setUserId(me.id);
+        if (!experienced && !hasDismissedOnboarding(me.id)) setShowOnboarding(true);
+        // Beginners are lowpass-only (the server enforces this too), so a saved
+        // preference from an earlier Experienced stint must not leak through.
+        // Tracking settings are Experienced-only too: Beginners keep the defaults.
+        if (experienced && settings) {
+          setMapping((prev) => ({ ...prev, swapHands: settings.swapHands, mirrored: settings.mirrored }));
+          setSmoothing(settings.smoothing);
         }
+        const saved = settings?.preferredEffect;
+        selectEffect(experienced && isEffect(saved) ? saved : 'lowpass');
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, selectEffect, pushControl]);
 
   const changeEffect = useCallback(
     async (next: Effect) => {
       if (!token) return;
-      setEffect(next);
-      (engine() as EffectCapableEngine).setEffect?.(next); // no-op until Andrew's setEffect lands
+      selectEffect(next);
       try {
         await updateSettings(token, { preferredEffect: next });
       } catch (error) {
         setStatus(error instanceof Error ? error.message : 'Could not save effect');
       }
     },
-    [token],
+    [token, selectEffect],
   );
+
+  // Debounced PUT /settings for the tracking panel. Edits accumulate into one
+  // patch, so dragging the smoothing slider sends one request, not dozens.
+  const pendingSettingsRef = useRef<TrackingPatch>({});
+  const settingsTimerRef = useRef<number | undefined>(undefined);
+
+  const saveTrackingSettings = useCallback((keepalive = false) => {
+    window.clearTimeout(settingsTimerRef.current);
+    settingsTimerRef.current = undefined;
+    const patch = pendingSettingsRef.current;
+    pendingSettingsRef.current = {};
+    const t = tokenRef.current;
+    if (!t || Object.keys(patch).length === 0) return;
+    updateSettings(t, patch, { keepalive }).catch((error) => {
+      setStatus(error instanceof Error ? error.message : 'Could not save settings');
+    });
+  }, []);
+
+  const queueTrackingSettings = useCallback(
+    (patch: TrackingPatch) => {
+      if (!isExperiencedRef.current) return; // the server would 403 anyway
+      pendingSettingsRef.current = { ...pendingSettingsRef.current, ...patch };
+      window.clearTimeout(settingsTimerRef.current);
+      settingsTimerRef.current = window.setTimeout(saveTrackingSettings, SETTINGS_SAVE_DEBOUNCE_MS);
+    },
+    [saveTrackingSettings],
+  );
+
+  const onMapping = useCallback(
+    (next: Partial<MappingOptions>) => {
+      setMapping((prev) => ({ ...prev, ...next }));
+      const patch: TrackingPatch = {};
+      if (next.swapHands !== undefined) patch.swapHands = next.swapHands;
+      if (next.mirrored !== undefined) patch.mirrored = next.mirrored;
+      queueTrackingSettings(patch);
+    },
+    [queueTrackingSettings],
+  );
+
+  const onSmoothing = useCallback(
+    (next: number) => {
+      setSmoothing(next);
+      queueTrackingSettings({ smoothing: next });
+    },
+    [queueTrackingSettings],
+  );
+
+  // Don't drop an edit made just before leaving the page or the mix screen.
+  useEffect(() => {
+    const onPageHide = () => saveTrackingSettings(true);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      saveTrackingSettings(true);
+    };
+  }, [saveTrackingSettings]);
+
+  const dismissOnboarding = useCallback(() => {
+    setShowOnboarding(false);
+    if (userId) rememberOnboardingDismissed(userId);
+  }, [userId]);
 
   // Load tracks (starter + the user's uploads). Retry until the backend answers,
   // so starting it after the client still works.
@@ -271,11 +451,17 @@ export default function DjSpike() {
     // Re-apply on first load: a fresh graph sits at default gains until told
     // otherwise, which would ignore wherever the crossfader already is.
     e.apply(controlRef.current);
+    // A different track on either deck ends the mix that was running.
+    if (loadedIdsRef.current[which] !== track.id) {
+      flushSession();
+      loadedIdsRef.current[which] = null;
+    }
     setSelected((prev) => ({ ...prev, [which]: track.id }));
     setLoadingDeck((prev) => ({ ...prev, [which]: true }));
     try {
       const bytes = await fetchTrackAudio(track);
       await (which === 'A' ? e.deckA : e.deckB).load(bytes, track.title);
+      loadedIdsRef.current[which] = track.id;
       setStatus('');
     } catch (error) {
       console.error(error);
@@ -283,7 +469,7 @@ export default function DjSpike() {
     } finally {
       setLoadingDeck((prev) => ({ ...prev, [which]: false }));
     }
-  }, []);
+  }, [flushSession]);
 
   const toggleDeck = useCallback(async (which: DeckId) => {
     const e = engine();
@@ -291,26 +477,47 @@ export default function DjSpike() {
     (which === 'A' ? e.deckA : e.deckB).toggle();
   }, []);
 
+  // Closing the tab or navigating off the site. keepalive lets the POST outlive
+  // the page. pagehide (not unload) also fires for bfcache and on mobile.
+  useEffect(() => {
+    const onPageHide = () => flushSession(true);
+    window.addEventListener('pagehide', onPageHide);
+    return () => window.removeEventListener('pagehide', onPageHide);
+  }, [flushSession]);
+
   useEffect(() => {
     return () => {
+      // Leaving /mix within the app.
+      flushSession(true);
       trackerRef.current?.close();
       void engineRef.current?.close();
     };
-  }, []);
+  }, [flushSession]);
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-8">
       <header className="mb-6 flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold">Mix</h1>
-        <button
-          type="button"
-          onClick={gesturesActive ? stopGestures : startGestures}
-          disabled={busy}
-          className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
-        >
-          {busy ? 'Starting…' : gesturesActive ? 'Stop camera' : 'Start camera'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowOnboarding(true)}
+            className="rounded-md border border-neutral-300 px-3 py-2 text-sm font-medium hover:bg-neutral-50"
+          >
+            Show controls
+          </button>
+          <button
+            type="button"
+            onClick={cameraOn ? stopGestures : startGestures}
+            disabled={busy}
+            className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
+          >
+            {busy ? 'Starting…' : cameraOn ? 'Stop camera' : 'Start camera'}
+          </button>
+        </div>
       </header>
+
+      {showOnboarding && <OnboardingOverlay onDismiss={dismissOnboarding} />}
 
       {tracksError && (
         <p className="mb-4 text-sm text-red-700">
@@ -331,7 +538,7 @@ export default function DjSpike() {
             onChange={(e) => void changeEffect(e.target.value as Effect)}
             className="rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm"
           >
-            {EFFECT_OPTIONS.map((opt) => (
+            {EFFECTS.map((opt) => (
               <option key={opt} value={opt}>
                 {opt}
               </option>
@@ -341,14 +548,35 @@ export default function DjSpike() {
         </div>
       )}
 
+      {cameraOn && !isCalibrated(calibration) && (
+        // Skipping turns the camera off: sliders take over and nothing else is
+        // watching the hands.
+        <CalibrationChecklist state={calibration} onSkip={stopGestures} />
+      )}
+
       <div className="grid gap-6 md:grid-cols-[3fr_2fr]">
-        <CameraView
-          videoRef={videoRef}
-          hands={hands}
-          mirrored={mapping.mirrored}
-          active={gesturesActive}
-        />
-        <MixControls control={control} onControl={onManualControl} gesturesActive={gesturesActive} />
+        {/* Warnings overlay the preview so they never shift the layout. */}
+        <div className="relative">
+          <CameraView
+            videoRef={videoRef}
+            hands={hands}
+            mirrored={mapping.mirrored}
+            active={cameraOn}
+          />
+          <div role="status" className="pointer-events-none absolute inset-x-3 top-3 flex flex-col gap-1">
+            {handWarnings.left && (
+              <p className="rounded-md bg-amber-100/95 px-3 py-1.5 text-sm font-medium text-amber-900">
+                Can't see your left hand
+              </p>
+            )}
+            {handWarnings.right && (
+              <p className="rounded-md bg-amber-100/95 px-3 py-1.5 text-sm font-medium text-amber-900">
+                Can't see your right hand
+              </p>
+            )}
+          </div>
+        </div>
+        <MixControls control={control} onControl={onManualControl} gesturesActive={gesturesActive} effect={effect} />
       </div>
 
       <div className="mt-6 grid gap-6 sm:grid-cols-2">
@@ -372,12 +600,28 @@ export default function DjSpike() {
         filter.
       </p>
 
-      <details className="mt-4 border-t border-neutral-200 pt-4">
-        <summary className="cursor-pointer text-sm font-medium">Latency</summary>
-        <div className="mt-4 max-w-md">
-          <LatencyHUD snapshot={snapshot} />
-        </div>
-      </details>
+      {isExperienced && (
+        <details className="mt-6 border-t border-neutral-200 pt-4">
+          <summary className="cursor-pointer text-sm font-medium">Hand tracking settings</summary>
+          <div className="mt-4 max-w-md">
+            <TrackingSettings
+              mapping={mapping}
+              onMapping={onMapping}
+              smoothing={smoothing}
+              onSmoothing={onSmoothing}
+            />
+          </div>
+        </details>
+      )}
+
+      {isExperienced && (
+        <details className="mt-4 border-t border-neutral-200 pt-4">
+          <summary className="cursor-pointer text-sm font-medium">Latency</summary>
+          <div className="mt-4 max-w-md">
+            <LatencyHUD snapshot={snapshot} />
+          </div>
+        </details>
+      )}
     </main>
   );
 }

@@ -9,7 +9,7 @@ import {
 } from 'react';
 
 /** Log out after this long with no activity. */
-const INACTIVITY_LIMIT_MS = 60_000;
+const INACTIVITY_LIMIT_MS = 15 * 60_000;
 
 const ACTIVITY_EVENTS = ['mousemove', 'mousedown', 'keydown', 'touchstart', 'wheel', 'scroll'] as const;
 
@@ -78,7 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     lastActivityRef.current = Date.now();
   }, []);
 
-  // Log out after a minute of inactivity. Mouse, keyboard and touch count here;
+  // Log out after 15 minutes of inactivity. Mouse, keyboard and touch count here;
   // the DJ screen also reports visible hands and playing music via markActive.
   useEffect(() => {
     if (!token) return;

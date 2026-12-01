@@ -1,6 +1,6 @@
-import { cutoffToHz, type ControlState } from '../control/types';
+import type { ControlState } from '../control/types';
+import { effectReadout, type Effect } from '../audio/effects';
 import type { MappingOptions } from '../tracking/mapping';
-import type { OneEuroOptions } from '../tracking/oneEuro';
 
 function Slider({
   label,
@@ -46,9 +46,17 @@ interface MixProps {
   onControl: (next: Partial<ControlState>) => void;
   /** Sliders go read-only while gestures drive, so the two cannot fight. */
   gesturesActive: boolean;
+  /** Which effect the pinch/filter slider currently drives, for its label. */
+  effect: Effect;
 }
 
-export function MixControls({ control, onControl, gesturesActive }: MixProps) {
+const EFFECT_LABEL: Record<Effect, string> = {
+  lowpass: 'Filter (lowpass)',
+  highpass: 'Filter (highpass)',
+  echo: 'Echo',
+};
+
+export function MixControls({ control, onControl, gesturesActive, effect }: MixProps) {
   return (
     <section className="flex flex-col gap-4 self-start rounded-lg border border-neutral-200 p-4">
       <div className="flex items-baseline justify-between">
@@ -73,10 +81,10 @@ export function MixControls({ control, onControl, gesturesActive }: MixProps) {
         disabled={gesturesActive}
       />
       <Slider
-        label="Filter"
+        label={EFFECT_LABEL[effect]}
         value={control.cutoff}
         onChange={(v) => onControl({ cutoff: v })}
-        readout={`${Math.round(cutoffToHz(control.cutoff))} Hz`}
+        readout={effectReadout(effect, control.cutoff)}
         disabled={gesturesActive}
       />
     </section>
@@ -86,9 +94,13 @@ export function MixControls({ control, onControl, gesturesActive }: MixProps) {
 interface SettingsProps {
   mapping: MappingOptions;
   onMapping: (next: Partial<MappingOptions>) => void;
-  smoothing: OneEuroOptions;
-  onSmoothing: (next: Partial<OneEuroOptions>) => void;
+  /** Stored 0..1 setting: 0 = light and responsive, 1 = heavy and steady. */
+  smoothing: number;
+  onSmoothing: (next: number) => void;
 }
+
+const smoothingReadout = (v: number): string =>
+  v < 0.34 ? `Responsive (${v.toFixed(2)})` : v > 0.66 ? `Steady (${v.toFixed(2)})` : `Balanced (${v.toFixed(2)})`;
 
 export function TrackingSettings({ mapping, onMapping, smoothing, onSmoothing }: SettingsProps) {
   return (
@@ -113,26 +125,17 @@ export function TrackingSettings({ mapping, onMapping, smoothing, onSmoothing }:
       </label>
 
       <Slider
-        label="Smoothing: min cutoff"
-        value={smoothing.minCutoff}
-        onChange={(v) => onSmoothing({ minCutoff: v })}
-        readout={smoothing.minCutoff.toFixed(2)}
-        min={0.1}
-        max={6}
-        step={0.05}
-      />
-      <Slider
-        label="Smoothing: beta"
-        value={smoothing.beta}
-        onChange={(v) => onSmoothing({ beta: v })}
-        readout={smoothing.beta.toFixed(3)}
+        label="Smoothing"
+        value={smoothing}
+        onChange={onSmoothing}
+        readout={smoothingReadout(smoothing)}
         min={0}
-        max={0.2}
-        step={0.001}
+        max={1}
+        step={0.01}
       />
       <p className="text-sm text-neutral-500">
-        Lower min cutoff steadies a still hand but adds lag. Higher beta makes fast movement
-        more responsive.
+        More smoothing steadies a still hand but adds lag. Less keeps fast movement snappy
+        but lets jitter through. Changes save automatically.
       </p>
     </div>
   );

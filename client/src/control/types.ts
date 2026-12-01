@@ -13,7 +13,11 @@ export interface ControlState {
   crossfade: number;
   /** Master output level. 0 = silent, 1 = unity. */
   volume: number;
-  /** Lowpass position. 0 = heavily filtered, 1 = fully open. */
+  /**
+   * Effect amount, driven by the left-hand pinch. Named for the original lowpass,
+   * but it drives whichever effect is active (see audio/effects.ts).
+   * 0 = strongest effect, 1 = open hand, effectively transparent.
+   */
   cutoff: number;
 }
 

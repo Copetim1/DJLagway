@@ -59,6 +59,108 @@ All three need an `Authorization: Bearer <token>` header.
 `.env.example`'s `DATABASE_URL` matches the credentials in `docker-compose.yml`. Change it if
 you use a different Postgres.
 
+## Pages
+
+| Page | What it's for |
+| --- | --- |
+| `/login`, `/register` | Sign in or create an account. New accounts are Beginners unless registered as Experienced |
+| `/mix` | The DJ screen: two decks, the camera, gesture control and manual sliders |
+| `/library` | Upload MP3/WAV tracks and delete your own (with an inline confirmation; deleting a track also removes the journal entries that used it). Starter tracks are read-only |
+| `/journal` | Your past mix sessions: both tracks, the effect and when it ran |
+| `/profile` | Your account details, and switching between Beginner and Experienced |
+
+`/` goes to `/mix`. Every page except login and register needs you to be signed in. You are
+signed out after 15 minutes with no activity. Visible hands and playing music count as activity
+on the mix screen.
+
+## API routes
+
+All of these except `/auth/register`, `/auth/login` and `/tracks/starter` need an
+`Authorization: Bearer <token>` header.
+
+| Request | What it does |
+| --- | --- |
+| `POST /auth/register`, `POST /auth/login` | Create an account / sign in. Returns a JWT |
+| `GET /auth/me` | The signed-in user, including `id` and `role` |
+| `PATCH /auth/role` | Switch role. Returns the updated user and a new token carrying the new role |
+| `GET /tracks/starter` | The starter library |
+| `GET /tracks` | Starter tracks plus your uploads |
+| `POST /tracks`, `GET /tracks/:id`, `DELETE /tracks/:id` | See [Uploaded tracks](#uploaded-tracks) |
+| `GET /mix-sessions` | Your mix sessions, newest first |
+| `POST /mix-sessions` | Log a session: `trackAId`, `trackBId`, `effectUsed`, `startedAt`, `endedAt` |
+| `GET /settings`, `PUT /settings` | Your saved effect and hand-tracking settings |
+
+## Beginner vs Experienced
+
+The server enforces the role rules (`src/routes/settings.ts`, `src/routes/mixSessions.ts`). The
+client follows the same rules so Beginners never hit a 403.
+
+| | Beginner | Experienced |
+| --- | --- | --- |
+| Effect | Lowpass only. Any saved effect is ignored | Lowpass, highpass or echo, chosen on the mix screen and saved to settings |
+| Safety limits | Volume held between 20% and 90%. The lowpass never closes below 0.2 (about 460 Hz). Applies to gestures and sliders | None |
+| Smoothing | Fixed, heavier than the default (steadier hands, a little more lag) | Adjustable 0 to 1 in Hand tracking settings |
+| Hand tracking settings (mirror, swap hands, smoothing) | Hidden. Defaults are used | Shown. Loaded from and saved to `/settings` |
+| Latency panel | Hidden | Shown |
+| First-visit controls overlay | Shown once per account. Reopen it with **Show controls** | Available from **Show controls** |
+
+## Gestures
+
+| Hand | Movement | Controls |
+| --- | --- | --- |
+| Right | Left / right | Crossfade between deck A and deck B |
+| Left | Up / down | Master volume (raise for louder) |
+| Left | Thumb-to-index pinch | The active effect. An open hand means no effect, a closed pinch means the strongest effect |
+
+What the pinch does for each effect:
+
+- **Lowpass:** closing the pinch muffles the mix, down to 200 Hz.
+- **Highpass:** closing the pinch thins the mix, removing everything below about 4 kHz.
+- **Echo:** closing the pinch brings in repeats every 375 ms, with more feedback. Feedback is
+  capped at 0.6, so the echo always dies away.
+
+When you start the camera, a calibration checklist appears. It asks for your right hand, your
+left hand and a left-hand pinch. Your hands take over the audio only after all three have been
+seen. Until then, and if you choose **Skip, use sliders**, the manual sliders control the mix.
+Once gestures are in control, a warning appears over the camera if a hand has been out of view
+for more than half a second.
+
+If the crossfade moves the wrong way, use **Swap hands** in Hand tracking settings. This needs an
+Experienced account.
+
+## Running on two machines
+
+You can run the backend on one machine and use the app from another on the same network,
+for example a desktop running the server and a laptop with the webcam.
+
+**Server machine**
+
+1. Follow [Setup](#setup), then run only the backend: `npm run dev:server`.
+2. Find its LAN IP. On macOS run `ipconfig getifaddr en0`, on Windows run `ipconfig`, on Linux
+   run `hostname -I`. This example uses `192.168.1.20`.
+3. Allow incoming connections on the backend port (5000, or your `PORT`) if the firewall asks.
+
+**Client machine** (the one with the webcam)
+
+1. Clone the repo and run `npm install --prefix client`. This machine doesn't need Postgres or
+   the root `.env`.
+2. Create `client/.env.local` that points at the server machine:
+
+   ```bash
+   VITE_API_URL=http://192.168.1.20:5000
+   ```
+
+3. Start the client with `npm run dev:client` (or `npm --prefix client run dev`) and open
+   http://localhost:5173 **on this machine**.
+
+The Vite dev server proxies API requests and audio files to `VITE_API_URL`, so the browser only
+ever talks to `localhost`. That matters because browsers allow camera access only on
+`localhost` or HTTPS. Opening the client from a third machine by IP address won't work for the
+same reason: the camera won't start.
+
+To check the connection, open `http://192.168.1.20:5000/` from the client machine. You should
+see "DJLagway Backend API is running."
+
 ## Scripts
 
 | Command | What it does |

@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => {
         '/auth': api,
         '/tracks': api,
         '/mix-sessions': api,
+        '/settings': api,
         '/starter-tracks': api,
         '/uploads': api,
       },
