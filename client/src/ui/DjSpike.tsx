@@ -27,6 +27,8 @@ import { DEFAULT_ONE_EURO, OneEuroFilter, type OneEuroOptions } from '../trackin
 import { CameraView } from './CameraView';
 import { DeckPanel } from './DeckPanel';
 import { LatencyHUD } from './LatencyHUD';
+import { OnboardingOverlay } from './OnboardingOverlay';
+import { hasDismissedOnboarding, rememberOnboardingDismissed } from './onboarding';
 import { MixControls /* , TrackingSettings: hidden until next sprint */ } from './ManualControls';
 
 type DeckId = 'A' | 'B';
@@ -109,6 +111,10 @@ export default function DjSpike() {
   const [effect, setEffect] = useState<Effect>('lowpass');
   /** Mirrors `effect` so a lazily created engine starts on the right one. */
   const effectRef = useRef<Effect>('lowpass');
+
+  // Beginner onboarding (PBI-13).
+  const [userId, setUserId] = useState<string | null>(null);
+  const [showOnboarding, setShowOnboarding] = useState(false);
 
   const engine = (): AudioEngine => {
     if (!engineRef.current) {
@@ -254,6 +260,8 @@ export default function DjSpike() {
         if (cancelled) return;
         const experienced = me.role === 'Experienced';
         setIsExperienced(experienced);
+        setUserId(me.id);
+        if (!experienced && !hasDismissedOnboarding(me.id)) setShowOnboarding(true);
         // Beginners are lowpass-only (the server enforces this too), so a saved
         // preference from an earlier Experienced stint must not leak through.
         const saved = settings?.preferredEffect;
@@ -277,6 +285,11 @@ export default function DjSpike() {
     },
     [token, selectEffect],
   );
+
+  const dismissOnboarding = useCallback(() => {
+    setShowOnboarding(false);
+    if (userId) rememberOnboardingDismissed(userId);
+  }, [userId]);
 
   // Load tracks (starter + the user's uploads). Retry until the backend answers,
   // so starting it after the client still works.
@@ -357,15 +370,26 @@ export default function DjSpike() {
     <main className="mx-auto max-w-5xl px-4 py-8">
       <header className="mb-6 flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold">Mix</h1>
-        <button
-          type="button"
-          onClick={gesturesActive ? stopGestures : startGestures}
-          disabled={busy}
-          className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
-        >
-          {busy ? 'Starting…' : gesturesActive ? 'Stop camera' : 'Start camera'}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowOnboarding(true)}
+            className="rounded-md border border-neutral-300 px-3 py-2 text-sm font-medium hover:bg-neutral-50"
+          >
+            Show controls
+          </button>
+          <button
+            type="button"
+            onClick={gesturesActive ? stopGestures : startGestures}
+            disabled={busy}
+            className="rounded-md bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-700 disabled:opacity-50"
+          >
+            {busy ? 'Starting…' : gesturesActive ? 'Stop camera' : 'Start camera'}
+          </button>
+        </div>
       </header>
+
+      {showOnboarding && <OnboardingOverlay onDismiss={dismissOnboarding} />}
 
       {tracksError && (
         <p className="mb-4 text-sm text-red-700">
