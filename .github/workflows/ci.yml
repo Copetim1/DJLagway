@@ -35,7 +35,7 @@ jobs:
         run: npm run build
 
   server:
-    name: Backend Tests
+    name: Backend Tests (incl. API contract conformance)
     runs-on: ubuntu-latest
 
     services:
@@ -69,6 +69,11 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # The client's types are generated from contract/openapi.yaml. Fails if the
+      # contract changed without `npm run contract:types` being re-run and committed.
+      - name: Client types match the API contract
+        run: npm run contract:check
 
       - name: Generate Prisma client and push schema
         run: |

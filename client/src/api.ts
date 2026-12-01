@@ -1,57 +1,30 @@
 // Requests use relative paths; Vite's dev proxy forwards them to the backend
 // (see vite.config.ts, which reads VITE_API_URL).
 
-export type Role = 'Beginner' | 'Experienced';
+// Every request and response shape comes from the API contract, contract/openapi.yaml.
+// contract.gen.ts is generated from it (`npm run contract:types` at the repo root), so a
+// contract change that breaks this client fails `npm run typecheck`. Don't edit the types
+// here; change the contract.
+import type { components } from './contract.gen';
 
-export interface Track {
-  id: string;
-  title: string;
-  artist: string;
-  album?: string | null;
-  duration: number;
-  /** Path on the API server, e.g. /starter-tracks/Clarity.mp3 */
-  fileUrl: string;
-  artworkUrl?: string | null;
-  /** null = starter track visible to everyone; otherwise the owner's user id. */
-  ownerId?: string | null;
-}
+type Schemas = components['schemas'];
+
+export type Role = Schemas['Role'];
+export type Effect = Schemas['Effect'];
+export type Track = Schemas['Track'];
 
 /** Kept as an alias so existing deck code (DeckPanel, DjSpike) still compiles. */
 export type StarterTrack = Track;
 
-export interface User {
-  id: string;
-  email: string;
-  username: string;
-  role: Role;
-  createdAt?: string;
-}
-
-export interface MixSessionTrack {
-  title: string;
-  artist: string;
-  artworkUrl?: string | null;
-}
-
-export interface MixSession {
-  id: string;
-  trackAId: string;
-  trackBId: string;
-  trackA: MixSessionTrack | null;
-  trackB: MixSessionTrack | null;
-  startedAt: string;
-  endedAt: string | null;
-  effectUsed: string | null;
-}
-
-export interface UserSettings {
-  userId: string;
-  preferredEffect: string;
-  gestureSensitivity: number;
-  swapHands: boolean;
-  mirrored: boolean;
-  smoothing: number;
-}
+export type User = Schemas['User'] & Partial<Pick<Schemas['UserWithCreatedAt'], 'createdAt'>>;
+export type LoginResponse = Schemas['LoginResponse'];
+export type RegisterResponse = Schemas['RegisterResponse'];
+export type MixSessionTrack = Schemas['MixSessionTrack'];
+export type MixSession = Schemas['MixSessionWithTracks'];
+export type NewMixSession = Schemas['MixSessionCreate'];
+export type UserSettings = Schemas['UserSettings'];
+export type SettingsUpdate = Schemas['UserSettingsUpdate'];
+export type ApiError = Schemas['Error'];
 
 const authHeader = (token: string) => ({ Authorization: `Bearer ${token}` });
 
@@ -88,18 +61,11 @@ export async function fetchTrackAudio(track: Track): Promise<ArrayBuffer> {
   return res.arrayBuffer();
 }
 
-export interface UploadFields {
-  title?: string;
-  artist?: string;
-}
+export type UploadFields = Omit<Schemas['TrackUploadForm'], 'file'>;
 
 /**
- * Upload a track with progress. fetch() can't report upload progress, so this
- * uses XMLHttpRequest. Backend contract (see note to backend team):
- *   POST /tracks  (multipart/form-data, Bearer auth)
- *     fields: file (required), title, artist
- *     201 -> created Track JSON
- *     400 -> { error } for a rejected/unsupported file
+ * Upload a track with progress (POST /tracks in the contract). fetch() can't report
+ * upload progress, so this uses XMLHttpRequest.
  */
 export function uploadTrack(
   token: string,
@@ -145,7 +111,7 @@ export function uploadTrack(
   });
 }
 
-/** DELETE /tracks/:id (Bearer auth). Backend must reject deleting starter tracks. */
+/** DELETE /tracks/{id}. Starter tracks are a 403. Also deletes mix sessions that used it. */
 export async function deleteTrack(token: string, id: string): Promise<void> {
   const res = await fetch(`/tracks/${id}`, { method: 'DELETE', headers: authHeader(token) });
   if (!res.ok) throw new Error(await errorMessage(res, 'Failed to delete track'));
@@ -157,14 +123,6 @@ export async function fetchMixSessions(token: string): Promise<MixSession[]> {
   const res = await fetch('/mix-sessions', { headers: authHeader(token) });
   if (!res.ok) throw new Error(await errorMessage(res, 'Failed to load mix history'));
   return res.json();
-}
-
-export interface NewMixSession {
-  trackAId: string;
-  trackBId: string;
-  effectUsed: string;
-  startedAt: string;
-  endedAt: string;
 }
 
 /**
@@ -214,7 +172,7 @@ export async function fetchSettings(token: string): Promise<UserSettings> {
 
 export async function updateSettings(
   token: string,
-  patch: Partial<Pick<UserSettings, 'preferredEffect' | 'gestureSensitivity' | 'swapHands' | 'mirrored' | 'smoothing'>>,
+  patch: SettingsUpdate,
   { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<UserSettings> {
   const res = await fetch('/settings', {
