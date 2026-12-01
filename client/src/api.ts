@@ -12,6 +12,8 @@ type Schemas = components['schemas'];
 export type Role = Schemas['Role'];
 export type Effect = Schemas['Effect'];
 export type Track = Schemas['Track'];
+export type TrackSource = Schemas['TrackSource'];
+export type TrackUpdate = Schemas['TrackUpdate'];
 
 /** Kept as an alias so existing deck code (DeckPanel, DjSpike) still compiles. */
 export type StarterTrack = Track;
@@ -22,6 +24,8 @@ export type RegisterResponse = Schemas['RegisterResponse'];
 export type MixSessionTrack = Schemas['MixSessionTrack'];
 export type MixSession = Schemas['MixSessionWithTracks'];
 export type NewMixSession = Schemas['MixSessionCreate'];
+/** What POST /mix-sessions returns: a session without the track summaries. */
+export type LoggedMixSession = Schemas['MixSession'];
 export type UserSettings = Schemas['UserSettings'];
 export type SettingsUpdate = Schemas['UserSettingsUpdate'];
 export type ApiError = Schemas['Error'];
@@ -111,9 +115,40 @@ export function uploadTrack(
   });
 }
 
-/** DELETE /tracks/{id}. Starter tracks are a 403. Also deletes mix sessions that used it. */
+/** PATCH /tracks/{id}: rename an upload or mix, or add a mix to / remove it from the library. */
+export async function updateTrack(token: string, id: string, patch: TrackUpdate): Promise<Track> {
+  const res = await fetch(`/tracks/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { ...authHeader(token), 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to update track'));
+  return res.json();
+}
+
+export interface RecordingUpload {
+  file: Blob;
+  /** Sent as the multipart file name; its extension tells the server the format. */
+  fileName: string;
+  mixSessionId: string;
+  /** Whole seconds. MediaRecorder files often carry no duration, so the client sends it. */
+  duration: number;
+}
+
+/** POST /tracks/recording: attach a mix recording to its journal entry. */
+export async function uploadRecording(token: string, upload: RecordingUpload): Promise<Track> {
+  const form = new FormData();
+  form.append('mixSessionId', upload.mixSessionId);
+  form.append('duration', String(Math.max(1, Math.round(upload.duration))));
+  form.append('file', upload.file, upload.fileName);
+  const res = await fetch('/tracks/recording', { method: 'POST', headers: authHeader(token), body: form });
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to save the recording'));
+  return res.json();
+}
+
+/** DELETE /tracks/{id}. Starter tracks are a 403. */
 export async function deleteTrack(token: string, id: string): Promise<void> {
-  const res = await fetch(`/tracks/${id}`, { method: 'DELETE', headers: authHeader(token) });
+  const res = await fetch(`/tracks/${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeader(token) });
   if (!res.ok) throw new Error(await errorMessage(res, 'Failed to delete track'));
 }
 
@@ -133,7 +168,7 @@ export async function postMixSession(
   token: string,
   session: NewMixSession,
   { keepalive = false }: { keepalive?: boolean } = {},
-): Promise<void> {
+): Promise<LoggedMixSession> {
   const res = await fetch('/mix-sessions', {
     method: 'POST',
     headers: { ...authHeader(token), 'Content-Type': 'application/json' },
@@ -141,6 +176,16 @@ export async function postMixSession(
     keepalive,
   });
   if (!res.ok) throw new Error(await errorMessage(res, 'Failed to save mix session'));
+  return res.json();
+}
+
+/** DELETE /mix-sessions/{id}. Also deletes the session's recording, permanently. */
+export async function deleteMixSession(token: string, id: string): Promise<void> {
+  const res = await fetch(`/mix-sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeader(token),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res, 'Failed to delete journal entry'));
 }
 
 // ---- Auth / profile -----------------------------------------------------

@@ -4,6 +4,8 @@ const STEPS = [
   { hand: 'Right hand', motion: 'move left / right', does: 'Crossfade between deck A and deck B' },
   { hand: 'Left hand', motion: 'move up / down', does: 'Volume: raise for louder' },
   { hand: 'Left hand', motion: 'pinch thumb to index', does: 'Filter: pinch closed to muffle, open to clear' },
+  { hand: 'Left hand', motion: 'make a fist / open your palm', does: 'Pause / play deck A' },
+  { hand: 'Right hand', motion: 'make a fist / open your palm', does: 'Pause / play deck B' },
 ];
 
 interface Props {

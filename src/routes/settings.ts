@@ -25,13 +25,16 @@ router.put('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =>
     return res.status(400).json({ error: 'Request body must be an object' });
   }
 
-  const { preferredEffect, gestureSensitivity, swapHands, mirrored, smoothing } = req.body;
+  const { preferredEffect, gestureSensitivity, swapHands, mirrored, smoothing, recordSessions } = req.body;
 
   if (preferredEffect !== undefined && !isSupportedEffect(preferredEffect)) {
     return res.status(400).json({ error: 'preferredEffect must be lowpass, highpass, or echo' });
   }
   if (swapHands !== undefined && typeof swapHands !== 'boolean') {
     return res.status(400).json({ error: 'swapHands must be a boolean' });
+  }
+  if (recordSessions !== undefined && typeof recordSessions !== 'boolean') {
+    return res.status(400).json({ error: 'recordSessions must be a boolean' });
   }
   if (mirrored !== undefined && typeof mirrored !== 'boolean') {
     return res.status(400).json({ error: 'mirrored must be a boolean' });
@@ -73,6 +76,8 @@ router.put('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =>
     if (swapHands !== undefined) updateData.swapHands = swapHands;
     if (mirrored !== undefined) updateData.mirrored = mirrored;
     if (smoothing !== undefined) updateData.smoothing = smoothing;
+    // Every role may turn recording on or off.
+    if (recordSessions !== undefined) updateData.recordSessions = recordSessions;
 
     const settings = await prisma.userSettings.upsert({
       where: { userId },

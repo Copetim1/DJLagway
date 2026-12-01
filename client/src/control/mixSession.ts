@@ -5,8 +5,8 @@ import type { Effect } from '../audio/effects';
  * the caller supplies the clock, so the rules below can be unit-tested.
  *
  * A session starts the first time audio plays while both decks hold a track, and
- * ends when the caller says so (a deck gets a different track, the mix screen
- * unmounts, or the tab closes). Sessions shorter than MIN_SESSION_MS are dropped
+ * ends when the caller says so: both decks stop playing (see `stopped`), a deck
+ * gets a different track, the mix screen unmounts, or the tab closes. Sessions shorter than MIN_SESSION_MS are dropped
  * as noise: someone clicking play to preview a track is not a mix.
  */
 
@@ -46,6 +46,15 @@ export class MixSessionTracker {
     if (this.open) return;
     if (!decks.trackAId || !decks.trackBId || !decks.playing) return;
     this.open = { trackAId: decks.trackAId, trackBId: decks.trackBId, startedAt: now };
+  }
+
+  /**
+   * True when a session is open but neither deck is playing any more (both paused,
+   * or both songs ran out). The caller then ends the session, which also ends its
+   * recording; pressing play again starts a new one.
+   */
+  stopped(decks: DeckSnapshot): boolean {
+    return this.open !== null && !decks.playing;
   }
 
   /**

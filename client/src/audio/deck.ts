@@ -36,12 +36,36 @@ export class Deck {
     this.output = output;
   }
 
-  async load(bytes: ArrayBuffer, name: string): Promise<void> {
+  /** Bumped by every load(), so a slow decode can't overwrite a newer one. */
+  private loadSeq = 0;
+
+  /**
+   * Swap in a new track, starting from its beginning.
+   *
+   * The current track keeps playing while the new one decodes, then the swap
+   * happens in one step: if the deck was playing at that moment, the new track
+   * starts playing from 0:00 straight away (changing songs mid-mix should
+   * change the song, not leave the deck silent); if it was paused, the new
+   * track is cued at 0:00.
+   *
+   * Resolves true when this track was installed, false if a later load() call
+   * superseded it while it decoded. Rejects, leaving the old track untouched,
+   * if the bytes can't be decoded.
+   */
+  async load(bytes: ArrayBuffer, name: string): Promise<boolean> {
+    const seq = ++this.loadSeq;
     // decodeAudioData detaches the ArrayBuffer it is given, so this instance
     // cannot be reused afterwards. That is fine — we never touch it again.
-    this.buffer = await this.ctx.decodeAudioData(bytes);
+    const buffer = await this.ctx.decodeAudioData(bytes);
+    if (seq !== this.loadSeq) return false;
+
+    const wasPlaying = this.isPlaying;
+    this.teardown();
+    this.buffer = buffer;
     this.trackName = name;
-    this.stop();
+    this.pauseOffset = 0;
+    if (wasPlaying) this.play();
+    return true;
   }
 
   play(): void {

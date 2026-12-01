@@ -55,6 +55,46 @@ export function receiveAudioUpload(req: Request, res: Response, next: NextFuncti
   });
 }
 
+// ---- Mix recordings ----------------------------------------------------------------
+// Whatever the browser's MediaRecorder produces: WebM/Ogg Opus (Chrome, Firefox) or MP4
+// (Safari). Browsers send types like "audio/webm;codecs=opus", so parameters are ignored.
+
+export const MAX_RECORDING_BYTES = 100 * 1024 * 1024;
+
+const RECORDING_TYPES: Record<string, string[]> = {
+  '.webm': ['audio/webm', 'video/webm'],
+  '.ogg': ['audio/ogg', 'application/ogg'],
+  '.m4a': ['audio/mp4', 'audio/x-m4a', 'audio/aac'],
+  '.mp4': ['audio/mp4', 'video/mp4'],
+};
+
+const recordingUpload = multer({
+  storage: multer.diskStorage({
+    destination: UPLOADS_DIR,
+    filename: (_req, file, cb) => cb(null, randomUUID() + path.extname(file.originalname).toLowerCase()),
+  }),
+  limits: { fileSize: MAX_RECORDING_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const allowed = RECORDING_TYPES[path.extname(file.originalname).toLowerCase()];
+    const type = file.mimetype.split(';')[0].trim().toLowerCase();
+    cb(null, !!allowed && (allowed.includes(type) || GENERIC_TYPES.includes(type)));
+  },
+});
+
+/** Like receiveAudioUpload, for a mix recording in the field "file". */
+export function receiveRecordingUpload(req: Request, res: Response, next: NextFunction) {
+  recordingUpload.single('file')(req, res, (err: unknown) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'Recording must be 100MB or smaller' });
+      }
+      return res.status(400).json({ error: err.message });
+    }
+    if (err) return next(err);
+    next();
+  });
+}
+
 /** Absolute path of an uploaded file from its fileUrl. basename() keeps it inside UPLOADS_DIR. */
 export function uploadedFilePath(fileUrl: string): string {
   return path.join(UPLOADS_DIR, path.basename(fileUrl));

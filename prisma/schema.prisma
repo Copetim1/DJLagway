@@ -33,6 +33,10 @@ model Track {
   artworkUrl String?
   ownerId String?      // null = starter track, visible to every user
   owner User?        @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  source String @default("upload")   // "starter" | "upload" | "mix"
+  inLibrary Boolean @default(true)   // false = a mix recording that is only in the journal
+  mixSessionId String? @unique       // set for mix recordings: the session they recorded
+  mixSession MixSession? @relation("Recording", fields: [mixSessionId], references: [id], onDelete: Cascade)
   mixSessionsAsTrackA MixSession[] @relation("TrackA")
   mixSessionsAsTrackB MixSession[] @relation("TrackB")
 }
@@ -48,6 +52,7 @@ model MixSession {
   startedAt DateTime  @default(now())
   endedAt DateTime?
   effectUsed String?
+  recording Track? @relation("Recording")
 }
 
 model UserSettings {
@@ -58,4 +63,5 @@ model UserSettings {
   swapHands          Boolean @default(false)
   mirrored           Boolean @default(true)
   smoothing          Float   @default(0.5)
+  recordSessions     Boolean @default(true)
 }

@@ -41,6 +41,20 @@ Every user sees these songs alongside their own uploads. The MP3s live in
 To add a song: put the MP3 in `starter-tracks/`, add an entry to the list with a new id, then
 restart the server. Never change an existing id, because mix sessions refer to tracks by id.
 
+## Mix recordings
+
+The mix screen records what you hear (after crossfade, volume and effect) while a mix
+session runs, and saves it to that session's journal entry when the session ends. A session
+ends when both decks stop playing (paused, or both songs finished), when a deck gets a
+different song, or when you leave the mix screen. Pressing play again starts a new one. A
+**Recording** badge shows while it is on. Turn it off with **Record mixes**; the choice is
+saved to your settings (`recordSessions`), and turning it off mid-mix discards that
+recording. Recordings under 5 seconds are dropped, and a recording is lost if you close the
+tab mid-mix (the session itself is still logged).
+
+Journal entries with a recording have a player and an **Add to library** button. Added
+mixes appear in the Library and the deck lists, tagged Mix.
+
 ## Uploaded tracks
 
 Logged-in users can add their own MP3 or WAV files (20MB max). Files are saved under
@@ -65,8 +79,8 @@ you use a different Postgres.
 | --- | --- |
 | `/login`, `/register` | Sign in or create an account. New accounts are Beginners unless registered as Experienced |
 | `/mix` | The DJ screen: two decks, the camera, gesture control and manual sliders |
-| `/library` | Upload MP3/WAV tracks and delete your own (with an inline confirmation; deleting a track also removes the journal entries that used it). Starter tracks are read-only |
-| `/journal` | Your past mix sessions: both tracks, the effect and when it ran |
+| `/library` | Upload MP3/WAV tracks. Each track is tagged Uploaded, Mix or Starter. Rename your uploads and mixes inline. Delete an upload permanently (with an inline confirmation), or remove a mix from the library (it stays in the journal). Starter tracks are read-only. The deck dropdowns list tracks in the same order |
+| `/journal` | Your past mix sessions: both tracks, the effect and when it ran. Play a session's recording, add it to the library, or delete the entry (which deletes its recording too). Deleted tracks show their saved title with "(deleted)" |
 | `/profile` | Your account details, and switching between Beginner and Experienced |
 
 `/` goes to `/mix`. Every page except login and register needs you to be signed in. You are
@@ -93,7 +107,10 @@ All of these except `/auth/register`, `/auth/login` and `/tracks/starter` need a
 | `POST /tracks`, `GET /tracks/:id`, `DELETE /tracks/:id` | See [Uploaded tracks](#uploaded-tracks) |
 | `GET /mix-sessions` | Your mix sessions, newest first |
 | `POST /mix-sessions` | Log a session: `trackAId`, `trackBId`, `effectUsed`, `startedAt`, `endedAt` |
-| `GET /settings`, `PUT /settings` | Your saved effect and hand-tracking settings |
+| `DELETE /mix-sessions/:id` | Delete one of your journal entries (204), and its recording once recordings exist. 404 for anyone else's |
+| `POST /tracks/recording` | Upload a mix session's recording: `file` (WebM/Ogg/MP4, 100MB max), `mixSessionId`, `duration` |
+| `PATCH /tracks/:id` | Rename your upload or mix (`title`), or add a mix to / remove it from the library (`inLibrary`) |
+| `GET /settings`, `PUT /settings` | Your saved effect, hand-tracking and recording settings |
 
 ## Beginner vs Experienced
 
@@ -106,16 +123,22 @@ client follows the same rules so Beginners never hit a 403.
 | Safety limits | Volume held between 20% and 90%. The lowpass never closes below 0.2 (about 460 Hz). Applies to gestures and sliders | None |
 | Smoothing | Fixed, heavier than the default (steadier hands, a little more lag) | Adjustable 0 to 1 in Hand tracking settings |
 | Hand tracking settings (mirror, swap hands, smoothing) | Hidden. Defaults are used | Shown. Loaded from and saved to `/settings` |
-| Latency panel | Hidden | Shown |
 | First-visit controls overlay | Shown once per account. Reopen it with **Show controls** | Available from **Show controls** |
 
 ## Gestures
 
 | Hand | Movement | Controls |
 | --- | --- | --- |
-| Right | Left / right | Crossfade between deck A and deck B |
+| Right | Left / right | Crossfade between deck A and deck B. The full sweep happens across the middle half of the frame |
 | Left | Up / down | Master volume (raise for louder) |
 | Left | Thumb-to-index pinch | The active effect. An open hand means no effect, a closed pinch means the strongest effect |
+| Left | Fist / open palm | Pause / play deck A. Volume and effect hold while the fist is closed |
+| Right | Fist / open palm | Pause / play deck B |
+
+Play and pause fire only when a hand switches between a fist and an open palm, and the new
+shape has to hold for about 200 ms. Keeping a hand open does nothing, so crossfading never
+restarts a deck. The first shape seen after calibration is only remembered: to start a paused
+deck, close that hand into a fist, then open it. Pausing keeps the track's position.
 
 What the pinch does for each effect:
 
