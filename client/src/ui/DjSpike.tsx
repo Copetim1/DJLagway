@@ -582,12 +582,14 @@ export default function DjSpike() {
         </details>
       )}
 
-      <details className="mt-4 border-t border-neutral-200 pt-4">
-        <summary className="cursor-pointer text-sm font-medium">Latency</summary>
-        <div className="mt-4 max-w-md">
-          <LatencyHUD snapshot={snapshot} />
-        </div>
-      </details>
+      {isExperienced && (
+        <details className="mt-4 border-t border-neutral-200 pt-4">
+          <summary className="cursor-pointer text-sm font-medium">Latency</summary>
+          <div className="mt-4 max-w-md">
+            <LatencyHUD snapshot={snapshot} />
+          </div>
+        </details>
+      )}
     </main>
   );
 }
