@@ -106,7 +106,9 @@ export default function DjSpike() {
   const loadedIdsRef = useRef<Record<DeckId, string | null>>({ A: null, B: null });
   const sessionRef = useRef(new MixSessionTracker());
   const tokenRef = useRef(token);
-  tokenRef.current = token;
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
 
   // One filter per parameter: they move independently and must not share state.
   const filtersRef = useRef({
