@@ -476,7 +476,8 @@ export default function DjSpike() {
     // otherwise, which would ignore wherever the crossfader already is.
     e.apply(controlRef.current);
     // A different track on either deck ends the mix that was running.
-    if (loadedIdsRef.current[which] !== track.id) {
+    const previousId = loadedIdsRef.current[which];
+    if (previousId !== track.id) {
       flushSession();
       loadedIdsRef.current[which] = null;
     }
@@ -484,12 +485,17 @@ export default function DjSpike() {
     setLoadingDeck((prev) => ({ ...prev, [which]: true }));
     try {
       const bytes = await fetchTrackAudio(track);
-      await (which === 'A' ? e.deckA : e.deckB).load(bytes, track.title);
-      loadedIdsRef.current[which] = track.id;
+      // Starts the new track from the beginning, and keeps the deck playing if
+      // it was playing (see Deck.load).
+      const installed = await (which === 'A' ? e.deckA : e.deckB).load(bytes, track.title);
+      if (installed) loadedIdsRef.current[which] = track.id;
       setStatus('');
     } catch (error) {
       console.error(error);
       setStatus(`Could not load ${track.title}.`);
+      // The deck still holds the previous track, so show that, not the failed pick.
+      loadedIdsRef.current[which] = previousId;
+      setSelected((prev) => ({ ...prev, [which]: previousId ?? '' }));
     } finally {
       setLoadingDeck((prev) => ({ ...prev, [which]: false }));
     }
