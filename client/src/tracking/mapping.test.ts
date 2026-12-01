@@ -81,16 +81,39 @@ describe('mapHands', () => {
   it('maps right-hand x to crossfade in screen space when mirrored', () => {
     // Physical right hand held out to the performer's right lands at LOW raw x;
     // mirrored display puts it on the right of screen, so crossfade must be HIGH.
-    const out = mapHands([makeHand('Right', { x: 0.1, y: 0.5 })], DEFAULT_MAPPING);
-    expect(out.crossfade).toBeCloseTo(0.9);
+    // Raw 0.4 -> screen 0.6 -> 0.7 across the 0.25..0.75 band.
+    const out = mapHands([makeHand('Right', { x: 0.4, y: 0.5 })], DEFAULT_MAPPING);
+    expect(out.crossfade).toBeCloseTo(0.7);
   });
 
   it('does not flip x when the preview is not mirrored', () => {
-    const out = mapHands([makeHand('Right', { x: 0.1, y: 0.5 })], {
+    const out = mapHands([makeHand('Right', { x: 0.4, y: 0.5 })], {
       ...DEFAULT_MAPPING,
       mirrored: false,
     });
-    expect(out.crossfade).toBeCloseTo(0.1);
+    expect(out.crossfade).toBeCloseTo(0.3);
+  });
+
+  it('spreads the full crossfade across the middle half of the screen', () => {
+    const at = (screenX: number) =>
+      mapHands([makeHand('Right', { x: screenX, y: 0.5 })], { ...DEFAULT_MAPPING, mirrored: false })
+        .crossfade;
+    expect(at(0.25)).toBeCloseTo(0);
+    expect(at(0.5)).toBeCloseTo(0.5);
+    expect(at(0.75)).toBeCloseTo(1);
+    // Beyond the band it clamps rather than overshooting.
+    expect(at(0.05)).toBe(0);
+    expect(at(0.95)).toBe(1);
+  });
+
+  it('honours a custom crossfade band', () => {
+    const out = mapHands([makeHand('Right', { x: 0.3, y: 0.5 })], {
+      ...DEFAULT_MAPPING,
+      mirrored: false,
+      crossfadeMin: 0,
+      crossfadeMax: 1,
+    });
+    expect(out.crossfade).toBeCloseTo(0.3);
   });
 
   it('inverts y for volume so a raised hand is louder', () => {
@@ -121,10 +144,10 @@ describe('mapHands', () => {
 
   it('drives all three parameters from two hands', () => {
     const out = mapHands(
-      [makeHand('Right', { x: 0.2, y: 0.5 }), makeHand('Left', { x: 0.8, y: 0.3 }, 0.5)],
+      [makeHand('Right', { x: 0.4, y: 0.5 }), makeHand('Left', { x: 0.8, y: 0.3 }, 0.5)],
       DEFAULT_MAPPING,
     );
-    expect(out.crossfade).toBeCloseTo(0.8);
+    expect(out.crossfade).toBeCloseTo(0.7);
     expect(out.volume).toBeCloseTo(0.7);
     expect(out.cutoff).toBeDefined();
   });

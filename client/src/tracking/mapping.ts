@@ -54,6 +54,15 @@ export interface MappingOptions {
   pinchMin: number;
   /** Normalized pinch distance treated as fully open. */
   pinchMax: number;
+  /**
+   * Screen-space x (after mirroring) where the crossfade reaches deck A alone.
+   * Together with crossfadeMax this puts the whole crossfade across the middle
+   * of the frame, so a full sweep needs half the arm travel and the hand never
+   * has to reach the frame edge, where tracking is least reliable.
+   */
+  crossfadeMin: number;
+  /** Screen-space x where the crossfade reaches deck B alone. */
+  crossfadeMax: number;
 }
 
 export const DEFAULT_MAPPING: MappingOptions = {
@@ -61,6 +70,8 @@ export const DEFAULT_MAPPING: MappingOptions = {
   swapHands: false,
   pinchMin: 0.25,
   pinchMax: 1.1,
+  crossfadeMin: 0.25,
+  crossfadeMax: 0.75,
 };
 
 const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
@@ -121,7 +132,7 @@ export function mapHands(
     const wrist = hand.landmarks[LM.WRIST];
 
     if (roleOf(hand, opts) === 'crossfade') {
-      out.crossfade = clamp01(toScreenX(wrist.x, opts.mirrored));
+      out.crossfade = normalize(toScreenX(wrist.x, opts.mirrored), opts.crossfadeMin, opts.crossfadeMax);
     } else {
       // Image y grows downward; a raised hand should mean louder, so invert.
       out.volume = clamp01(1 - wrist.y);
