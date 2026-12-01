@@ -3,40 +3,10 @@ import request from 'supertest';
 import app from '../src/app';
 import prisma from '../src/lib/prisma';
 import { MAX_UPLOAD_BYTES, UPLOADS_DIR, uploadedFilePath } from '../src/lib/uploads';
+import { silentWav } from './audioFixtures';
 
-// music-metadata is ESM-only and Jest runs CommonJS, so stand in for it. The stand-in
-// times WAV files from their header and rejects anything else, like a parse failure would.
-jest.mock('../src/lib/audioMeta', () => ({
-  readAudioMetadata: jest.fn(async (filePath: string) => {
-    const bytes = jest.requireActual<typeof import('fs')>('fs').readFileSync(filePath);
-    if (bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.toString('ascii', 8, 12) !== 'WAVE') {
-      throw new Error('Unsupported file');
-    }
-    const byteRate = bytes.readUInt32LE(28);
-    const dataSize = bytes.readUInt32LE(40);
-    return { duration: dataSize / byteRate, title: undefined, artist: undefined };
-  }),
-}));
-
-/** A valid 16-bit mono PCM WAV of silence. */
-function silentWav(seconds: number, sampleRate = 8000): Buffer {
-  const dataSize = seconds * sampleRate * 2;
-  const wav = Buffer.alloc(44 + dataSize);
-  wav.write('RIFF', 0, 'ascii');
-  wav.writeUInt32LE(36 + dataSize, 4);
-  wav.write('WAVE', 8, 'ascii');
-  wav.write('fmt ', 12, 'ascii');
-  wav.writeUInt32LE(16, 16); // fmt chunk size
-  wav.writeUInt16LE(1, 20); // PCM
-  wav.writeUInt16LE(1, 22); // mono
-  wav.writeUInt32LE(sampleRate, 24);
-  wav.writeUInt32LE(sampleRate * 2, 28); // byte rate
-  wav.writeUInt16LE(2, 32); // block align
-  wav.writeUInt16LE(16, 34); // bits per sample
-  wav.write('data', 36, 'ascii');
-  wav.writeUInt32LE(dataSize, 40);
-  return wav;
-}
+// music-metadata is ESM-only and Jest runs CommonJS, so stand in for it (see audioFixtures).
+jest.mock('../src/lib/audioMeta', () => require('./audioFixtures').fakeAudioMeta);
 
 const uploadCount = () => fs.readdirSync(UPLOADS_DIR).length;
 
