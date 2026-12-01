@@ -1,0 +1,1045 @@
+openapi: 3.1.0
+info:
+  title: DJLagway API
+  version: 1.0.0
+  summary: The contract between the DJLagway client and backend.
+  description: |
+    The single source of truth for every request the browser client makes to the backend.
+    The backend is tested against it (`tests/contract.test.ts`), the client's types are
+    generated from it (`client/src/contract.gen.ts`), and `npm run mock:api` serves it as a
+    mock so UI work never waits on backend work. See `contract/README.md` for how to change it.
+
+    ## Conventions
+
+    - JSON in and out, except track uploads (multipart) and audio files.
+    - Every error body is `{ "error": "<human-readable message>" }`. The client shows `error`
+      to the user as-is.
+    - Timestamps are ISO 8601 strings in UTC, e.g. `2026-11-30T18:04:05.000Z`.
+    - Durations are whole seconds.
+    - JSON bodies over 100 KB get a 413, and malformed JSON gets a 400, from every JSON
+      operation. A path the server doesn't know gets Express's HTML 404 page.
+    - `fileUrl` and `artworkUrl` are paths on the API server (`/uploads/<id>.mp3`), not full
+      URLs. The client fetches them from the same origin it calls the API on.
+
+    ## Authentication
+
+    Send `Authorization: Bearer <token>` on every operation that lists `bearerAuth`.
+    Tokens come from `POST /auth/login` and `PATCH /auth/role`, and are JWTs whose payload is
+    `{ userId, role, iat, exp }`. The client reads `exp` to log out when the token expires,
+    so that claim is part of this contract. Tokens last 7 days unless the server sets
+    `JWT_EXPIRES_IN`.
+
+    The `role` inside the token is what the server enforces. After switching role, store
+    the new token from `PATCH /auth/role`: the old one still carries the old role.
+
+    Auth failures:
+
+    | Status | When |
+    | --- | --- |
+    | 401 | The `Authorization` header is missing or does not start with `Bearer ` |
+    | 403 | The token is invalid, expired, or signed with a different secret |
+
+    A 403 can also mean a Beginner tried something only Experienced users may do. The
+    `error` message tells them apart.
+
+    ## Beginner vs Experienced
+
+    The server enforces these rules; the client follows them so Beginners never see a 403.
+
+    - Beginners may only use the `lowpass` effect (`PUT /settings`, `POST /mix-sessions`).
+    - Beginners may not change hand-tracking settings (`swapHands`, `mirrored`, `smoothing`,
+      `gestureSensitivity`).
+  contact:
+    name: DJLagway team
+servers:
+  - url: http://localhost:5000
+    description: Local backend (`npm run dev:server`)
+  - url: http://localhost:4010
+    description: Mock server generated from this file (`npm run mock:api`)
+
+tags:
+  - name: Health
+    description: A quick check that the backend is reachable.
+  - name: Auth
+    description: Accounts, sign-in and role switching.
+  - name: Tracks
+    description: The starter library and each user's uploaded tracks.
+  - name: Mix sessions
+    description: The journal of past mixes.
+  - name: Settings
+    description: Saved effect and hand-tracking preferences.
+  - name: Audio files
+    description: |
+      Static audio served for `Track.fileUrl`. Not JSON, and no auth: the client passes
+      `fileUrl` straight to `fetch()`. Uploaded file names are random UUIDs.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /:
+    get:
+      tags: [Health]
+      operationId: healthCheck
+      summary: Is the backend up?
+      security: []
+      responses:
+        '200':
+          description: The backend is running.
+          content:
+            text/html:
+              schema:
+                type: string
+              example: DJLagway Backend API is running.
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Create an account
+      description: |
+        Does not sign the user in. The client calls `POST /auth/login` straight after.
+        Any `role` other than `Experienced` (including none) creates a Beginner.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: dj@example.com
+              username: dj_lagway
+              password: Password123!
+              role: Beginner
+      responses:
+        '201':
+          description: Account created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterResponse'
+              example:
+                message: User registered successfully
+                userId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                email: dj@example.com
+                role: Beginner
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          description: The email or username is already taken.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Email or username already exists
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: dj@example.com
+              password: Password123!
+      responses:
+        '200':
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              example:
+                message: Login successful
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIyYjdjMWYwZS04YTRkLTRlN2EtOWMxYi0zZjVkNmU3YThiOWMiLCJyb2xlIjoiQmVnaW5uZXIiLCJpYXQiOjE3OTk5OTk5OTksImV4cCI6NDEwMjQ0NDgwMH0.mock-signature
+                user:
+                  id: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                  email: dj@example.com
+                  username: dj_lagway
+                  role: Beginner
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Wrong email or password. The message never says which.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Invalid credentials
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: getMe
+      summary: The signed-in user
+      description: |
+        Also how the client checks that a saved token is still good: it logs out on 401 or 403.
+      responses:
+        '200':
+          description: The signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserWithCreatedAt'
+              example:
+                id: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                email: dj@example.com
+                username: dj_lagway
+                role: Beginner
+                createdAt: '2026-11-30T18:04:05.000Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '404':
+          $ref: '#/components/responses/UserNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /auth/role:
+    patch:
+      tags: [Auth]
+      operationId: switchRole
+      summary: Switch between Beginner and Experienced
+      description: |
+        Returns a new token carrying the new role. The client must replace its stored token
+        with it, because the server reads the role from the token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SwitchRoleRequest'
+            example:
+              role: Experienced
+      responses:
+        '200':
+          description: Role changed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchRoleResponse'
+              example:
+                user:
+                  id: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                  email: dj@example.com
+                  username: dj_lagway
+                  role: Experienced
+                token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiIyYjdjMWYwZS04YTRkLTRlN2EtOWMxYi0zZjVkNmU3YThiOWMiLCJyb2xlIjoiRXhwZXJpZW5jZWQiLCJpYXQiOjE3OTk5OTk5OTksImV4cCI6NDEwMjQ0NDgwMH0.mock-signature
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '404':
+          $ref: '#/components/responses/UserNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /tracks/starter:
+    get:
+      tags: [Tracks]
+      operationId: listStarterTracks
+      summary: The starter library
+      description: Public. Every track has `ownerId` null. Sorted by title, A to Z.
+      security: []
+      responses:
+        '200':
+          description: The starter tracks.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Track'
+              example:
+                - id: starter-clarity
+                  title: Clarity
+                  artist: Mr Smith
+                  album: A New Roar
+                  duration: 105
+                  fileUrl: /starter-tracks/Mr%20Smith%20-%20Clarity.mp3
+                  artworkUrl: null
+                  ownerId: null
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /tracks:
+    get:
+      tags: [Tracks]
+      operationId: listTracks
+      summary: Starter tracks plus your uploads
+      description: |
+        One list, sorted by title A to Z. Tell the two kinds apart with `ownerId`: null for
+        starter tracks, your user id for uploads. Never includes other users' tracks.
+      responses:
+        '200':
+          description: Every track you can load onto a deck.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Track'
+              example:
+                - id: starter-clarity
+                  title: Clarity
+                  artist: Mr Smith
+                  album: A New Roar
+                  duration: 105
+                  fileUrl: /starter-tracks/Mr%20Smith%20-%20Clarity.mp3
+                  artworkUrl: null
+                  ownerId: null
+                - id: 0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e
+                  title: Late Night Edit
+                  artist: dj_lagway
+                  album: null
+                  duration: 212
+                  fileUrl: /uploads/0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e.mp3
+                  artworkUrl: null
+                  ownerId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Tracks]
+      operationId: uploadTrack
+      summary: Upload a track
+      description: |
+        One MP3 or WAV, 20 MB at most. The file's extension and the browser-reported MIME
+        type must both match (`application/octet-stream` is also accepted), and the server
+        parses the file to confirm it is audio.
+
+        `duration` comes from the file. `title` and `artist` come from the form fields when
+        given, then from the file's tags, then from the file name and "Unknown artist".
+        Fields can be sent in any order. Text is trimmed and cut to 200 characters.
+      requestBody:
+        $ref: '#/components/requestBodies/TrackUpload'
+      responses:
+        '201':
+          $ref: '#/components/responses/TrackCreated'
+        '400':
+          $ref: '#/components/responses/UploadRejected'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '413':
+          $ref: '#/components/responses/UploadTooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /tracks/upload:
+    post:
+      tags: [Tracks]
+      operationId: uploadTrackAlias
+      summary: Upload a track (alias)
+      description: Identical to `POST /tracks`. Kept for older callers; new code should use `POST /tracks`.
+      deprecated: true
+      requestBody:
+        $ref: '#/components/requestBodies/TrackUpload'
+      responses:
+        '201':
+          $ref: '#/components/responses/TrackCreated'
+        '400':
+          $ref: '#/components/responses/UploadRejected'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '413':
+          $ref: '#/components/responses/UploadTooLarge'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /tracks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/TrackId'
+    get:
+      tags: [Tracks]
+      operationId: getTrack
+      summary: One track
+      description: One of your uploads or a starter track. Another user's track is a 404, not a 403.
+      responses:
+        '200':
+          description: The track.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Track'
+              examples:
+                uploaded:
+                  $ref: '#/components/examples/UploadedTrack'
+                starter:
+                  $ref: '#/components/examples/StarterTrack'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '404':
+          $ref: '#/components/responses/TrackNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      tags: [Tracks]
+      operationId: deleteTrack
+      summary: Delete one of your uploads
+      description: |
+        Also deletes the audio file and every mix session that used the track, so the
+        client should warn the user and refresh the journal afterwards.
+      responses:
+        '204':
+          description: Deleted. No body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: |
+            Either the token is invalid (see `InvalidToken`), or the track is a starter track,
+            which nobody can delete.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              examples:
+                starterTrack:
+                  value:
+                    error: Starter tracks cannot be deleted
+                invalidToken:
+                  value:
+                    error: Invalid or expired token
+        '404':
+          $ref: '#/components/responses/TrackNotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /mix-sessions:
+    get:
+      tags: [Mix sessions]
+      operationId: listMixSessions
+      summary: Your mix journal
+      description: Your sessions only, newest `startedAt` first, each with a summary of both tracks.
+      responses:
+        '200':
+          description: Your mix sessions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/MixSessionWithTracks'
+              example:
+                - id: 9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a
+                  userId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                  trackAId: starter-clarity
+                  trackBId: 0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e
+                  startedAt: '2026-11-30T18:04:05.000Z'
+                  endedAt: '2026-11-30T18:09:41.000Z'
+                  effectUsed: lowpass
+                  trackA:
+                    title: Clarity
+                    artist: Mr Smith
+                    artworkUrl: null
+                  trackB:
+                    title: Late Night Edit
+                    artist: dj_lagway
+                    artworkUrl: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      tags: [Mix sessions]
+      operationId: createMixSession
+      summary: Log a mix session
+      description: |
+        Both tracks must be starter tracks or your own uploads. They may be the same track.
+        Beginners may only log `lowpass` (or no effect). The client sends this with
+        `keepalive` when the tab closes, so it must stay a small JSON request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MixSessionCreate'
+            example:
+              trackAId: starter-clarity
+              trackBId: 0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e
+              effectUsed: lowpass
+              startedAt: '2026-11-30T18:04:05.000Z'
+              endedAt: '2026-11-30T18:09:41.000Z'
+      responses:
+        '201':
+          description: Logged. The response does not include the track summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MixSession'
+              example:
+                id: 9d8c7b6a-5f4e-4d3c-2b1a-0f9e8d7c6b5a
+                userId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+                trackAId: starter-clarity
+                trackBId: 0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e
+                startedAt: '2026-11-30T18:04:05.000Z'
+                endedAt: '2026-11-30T18:09:41.000Z'
+                effectUsed: lowpass
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidTokenOrBeginner'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /settings:
+    get:
+      tags: [Settings]
+      operationId: getSettings
+      summary: Your saved settings
+      description: Created with the defaults on first read, so this never 404s.
+      responses:
+        '200':
+          $ref: '#/components/responses/Settings'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidToken'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    put:
+      tags: [Settings]
+      operationId: updateSettings
+      summary: Change some settings
+      description: |
+        A partial update despite the verb: send only the fields to change. Unknown fields
+        are ignored, and `{}` changes nothing. Returns every setting after the change.
+
+        Beginners may only send `preferredEffect: "lowpass"`. Anything else is a 403.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserSettingsUpdate'
+            example:
+              smoothing: 0.7
+      responses:
+        '200':
+          $ref: '#/components/responses/Settings'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/InvalidTokenOrBeginner'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /starter-tracks/{fileName}:
+    get:
+      tags: [Audio files]
+      operationId: getStarterTrackFile
+      summary: A starter track's audio
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/FileName'
+      responses:
+        '200':
+          $ref: '#/components/responses/AudioFile'
+        '404':
+          $ref: '#/components/responses/NoSuchFile'
+
+  /uploads/{fileName}:
+    get:
+      tags: [Audio files]
+      operationId: getUploadedTrackFile
+      summary: An uploaded track's audio
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/FileName'
+      responses:
+        '200':
+          $ref: '#/components/responses/AudioFile'
+        '404':
+          $ref: '#/components/responses/NoSuchFile'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 'JWT from `POST /auth/login` or `PATCH /auth/role`. Payload: `{ userId, role, iat, exp }`.'
+
+  parameters:
+    TrackId:
+      name: id
+      in: path
+      required: true
+      description: A track id. Uploads have UUIDs; starter tracks have fixed slugs like `starter-clarity`.
+      schema:
+        type: string
+        minLength: 1
+      example: starter-clarity
+    FileName:
+      name: fileName
+      in: path
+      required: true
+      description: The last part of a `Track.fileUrl`, URL-encoded.
+      schema:
+        type: string
+        minLength: 1
+      example: Mr%20Smith%20-%20Clarity.mp3
+
+  requestBodies:
+    TrackUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            $ref: '#/components/schemas/TrackUploadForm'
+          encoding:
+            file:
+              contentType: audio/mpeg, audio/mp3, audio/wav, audio/x-wav, audio/wave, audio/vnd.wave, application/octet-stream
+
+  responses:
+    BadRequest:
+      description: The request body is missing a field, has the wrong type, or is not valid JSON.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Email, username, and password are required
+    Unauthorized:
+      description: 'No `Authorization: Bearer <token>` header.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Access token missing or malformed
+    InvalidToken:
+      description: The token is invalid or expired. The client should log out.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Invalid or expired token
+    InvalidTokenOrBeginner:
+      description: |
+        Either the token is invalid or expired (log out), or a Beginner tried an
+        Experienced-only action (show the message).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          examples:
+            beginner:
+              value:
+                error: Beginners can only use the lowpass effect and cannot modify tracking settings
+            invalidToken:
+              value:
+                error: Invalid or expired token
+    UserNotFound:
+      description: The token is valid but its account no longer exists. The client should log out.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: User not found
+    TrackNotFound:
+      description: No such track, or it belongs to another user.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Track not found
+    ServerError:
+      description: Something went wrong on the server, usually the database.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Internal server error
+    TrackCreated:
+      description: Uploaded.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Track'
+          examples:
+            uploaded:
+              $ref: '#/components/examples/UploadedTrack'
+    UploadRejected:
+      description: |
+        No file, a file that isn't MP3 or WAV, a file that can't be parsed or timed, or a
+        multipart error such as the file sent under a field other than `file`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Upload an MP3 or WAV file in the "file" field
+    UploadTooLarge:
+      description: The file is over 20 MB.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: File must be 20MB or smaller
+    Settings:
+      description: Every setting.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UserSettings'
+          example:
+            userId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+            preferredEffect: lowpass
+            gestureSensitivity: 1
+            swapHands: false
+            mirrored: true
+            smoothing: 0.5
+    NoSuchFile:
+      description: No such file. Express's default HTML page, not JSON.
+      content:
+        text/html:
+          schema:
+            type: string
+    AudioFile:
+      description: The audio file. Supports HTTP range requests.
+      content:
+        audio/mpeg:
+          schema:
+            type: string
+            contentMediaType: audio/mpeg
+        audio/wav:
+          schema:
+            type: string
+            contentMediaType: audio/wav
+
+  examples:
+    StarterTrack:
+      value:
+        id: starter-clarity
+        title: Clarity
+        artist: Mr Smith
+        album: A New Roar
+        duration: 105
+        fileUrl: /starter-tracks/Mr%20Smith%20-%20Clarity.mp3
+        artworkUrl: null
+        ownerId: null
+    UploadedTrack:
+      value:
+        id: 0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e
+        title: Late Night Edit
+        artist: dj_lagway
+        album: null
+        duration: 212
+        fileUrl: /uploads/0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e.mp3
+        artworkUrl: null
+        ownerId: 2b7c1f0e-8a4d-4e7a-9c1b-3f5d6e7a8b9c
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: A message the client can show the user as-is.
+
+    Role:
+      type: string
+      enum: [Beginner, Experienced]
+
+    Effect:
+      type: string
+      enum: [lowpass, highpass, echo]
+      description: The audio effect the left-hand pinch drives. Beginners only get `lowpass`.
+
+    Timestamp:
+      type: string
+      format: date-time
+      description: ISO 8601, UTC.
+      examples: ['2026-11-30T18:04:05.000Z']
+
+    User:
+      type: object
+      required: [id, email, username, role]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        username:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+
+    UserWithCreatedAt:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          required: [createdAt]
+          properties:
+            createdAt:
+              $ref: '#/components/schemas/Timestamp'
+
+    RegisterRequest:
+      type: object
+      required: [email, username, password]
+      properties:
+        email:
+          type: string
+          minLength: 1
+          description: Must be unique. Not otherwise validated.
+        username:
+          type: string
+          minLength: 1
+          description: Must be unique.
+        password:
+          type: string
+          minLength: 1
+        role:
+          description: Defaults to Beginner. Any value other than `Experienced` means Beginner.
+          $ref: '#/components/schemas/Role'
+
+    RegisterResponse:
+      type: object
+      required: [message, userId, email, role]
+      properties:
+        message:
+          type: string
+        userId:
+          type: string
+          format: uuid
+        email:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+
+    LoginResponse:
+      type: object
+      required: [message, token, user]
+      properties:
+        message:
+          type: string
+        token:
+          type: string
+          description: 'JWT. Payload: `{ userId, role, iat, exp }`.'
+        user:
+          $ref: '#/components/schemas/User'
+
+    SwitchRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/Role'
+
+    SwitchRoleResponse:
+      type: object
+      required: [user, token]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        token:
+          type: string
+          description: A new JWT carrying the new role. Replace the stored token with it.
+
+    Track:
+      type: object
+      required: [id, title, artist, album, duration, fileUrl, artworkUrl, ownerId]
+      properties:
+        id:
+          type: string
+          description: A UUID for uploads; a fixed slug such as `starter-clarity` for starter tracks. Never changes.
+        title:
+          type: string
+        artist:
+          type: string
+        album:
+          type: [string, 'null']
+        duration:
+          type: integer
+          minimum: 1
+          description: Length in whole seconds.
+        fileUrl:
+          type: string
+          description: Path of the audio on the API server, e.g. `/uploads/<id>.mp3`. Pass it to `fetch()` as-is.
+          examples: [/uploads/0c6f4a52-1d3b-4f8e-9a7c-5e2d1b0a9f8e.mp3]
+        artworkUrl:
+          type: [string, 'null']
+          description: Reserved. Always null today.
+        ownerId:
+          type: [string, 'null']
+          description: Null for starter tracks (read-only, shared by everyone); otherwise the uploader's user id.
+
+    TrackUploadForm:
+      type: object
+      required: [file]
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: One MP3 or WAV, 20 MB at most. The name must end in `.mp3` or `.wav`.
+        title:
+          type: string
+          maxLength: 200
+          description: Overrides the title tag in the file.
+        artist:
+          type: string
+          maxLength: 200
+          description: Overrides the artist tag in the file.
+
+    MixSessionCreate:
+      type: object
+      required: [trackAId, trackBId]
+      properties:
+        trackAId:
+          type: string
+          description: A starter track or one of your uploads.
+        trackBId:
+          type: string
+          description: A starter track or one of your uploads. May equal `trackAId`.
+        effectUsed:
+          $ref: '#/components/schemas/Effect'
+        startedAt:
+          description: Defaults to when the server receives the request.
+          $ref: '#/components/schemas/Timestamp'
+        endedAt:
+          description: Defaults to when the server receives the request.
+          $ref: '#/components/schemas/Timestamp'
+
+    MixSession:
+      type: object
+      required: [id, userId, trackAId, trackBId, startedAt, endedAt, effectUsed]
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        trackAId:
+          type: string
+        trackBId:
+          type: string
+        startedAt:
+          $ref: '#/components/schemas/Timestamp'
+        endedAt:
+          description: Always set for sessions logged through this API.
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        effectUsed:
+          description: Null when the session was logged without an effect.
+          oneOf:
+            - $ref: '#/components/schemas/Effect'
+            - type: 'null'
+
+    MixSessionTrack:
+      type: object
+      description: Just enough of a track to label a journal entry.
+      required: [title, artist, artworkUrl]
+      properties:
+        title:
+          type: string
+        artist:
+          type: string
+        artworkUrl:
+          type: [string, 'null']
+
+    MixSessionWithTracks:
+      allOf:
+        - $ref: '#/components/schemas/MixSession'
+        - type: object
+          required: [trackA, trackB]
+          properties:
+            trackA:
+              $ref: '#/components/schemas/MixSessionTrack'
+            trackB:
+              $ref: '#/components/schemas/MixSessionTrack'
+
+    UserSettings:
+      type: object
+      required: [userId, preferredEffect, gestureSensitivity, swapHands, mirrored, smoothing]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        preferredEffect:
+          $ref: '#/components/schemas/Effect'
+        gestureSensitivity:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Stored but not used by the client yet. Default 1.
+        swapHands:
+          type: boolean
+          description: Swap which hand does what. Default false.
+        mirrored:
+          type: boolean
+          description: Mirror the camera image. Default true.
+        smoothing:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Hand-tracking smoothing, 0 (raw) to 1 (heaviest). Default 0.5.
+
+    UserSettingsUpdate:
+      type: object
+      description: Any subset of the settings. Unknown fields are ignored.
+      properties:
+        preferredEffect:
+          $ref: '#/components/schemas/Effect'
+        gestureSensitivity:
+          type: number
+          minimum: 0
+          maximum: 1
+        swapHands:
+          type: boolean
+        mirrored:
+          type: boolean
+        smoothing:
+          type: number
+          minimum: 0
+          maximum: 1

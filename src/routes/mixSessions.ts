@@ -21,6 +21,12 @@ router.post('/', requireAuth, async (req: AuthenticatedRequest, res: Response) =
       return res.status(400).json({ error: 'trackAId and trackBId must be strings' });
     }
 
+    for (const [name, value] of Object.entries({ startedAt, endedAt })) {
+      if (value !== undefined && (typeof value !== 'string' || Number.isNaN(Date.parse(value)))) {
+        return res.status(400).json({ error: `${name} must be an ISO 8601 timestamp` });
+      }
+    }
+
     if (effectUsed !== undefined && !isSupportedEffect(effectUsed)) {
       return res.status(400).json({ error: 'effectUsed must be lowpass, highpass, or echo' });
     }

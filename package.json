@@ -6,9 +6,13 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
+    "contract:types": "openapi-typescript contract/openapi.yaml -o client/src/contract.gen.ts",
+    "contract:check": "npm run contract:types && git diff --exit-code -- client/src/contract.gen.ts",
     "dev": "concurrently -n api,client -c blue,green \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "ts-node-dev --respawn --transpile-only src/index.ts",
     "dev:client": "npm --prefix client run dev",
+    "dev:mock": "concurrently -n mock,client -c magenta,green \"npm:mock:api\" \"npm --prefix client run dev:mock\"",
+    "mock:api": "ts-node-dev --respawn --transpile-only --watch contract/openapi.yaml contract/mock-server.ts",
     "prisma:generate": "prisma generate",
     "prisma:push": "prisma db push",
     "test": "jest --runInBand"
@@ -32,12 +36,16 @@
     "@types/multer": "^2.3.0",
     "@types/node": "^20.4.5",
     "@types/supertest": "^7.2.1",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "concurrently": "^10.0.6",
     "jest": "^30.5.2",
+    "openapi-typescript": "^7.13.0",
     "prisma": "^5.0.0",
     "supertest": "^7.3.2",
     "ts-jest": "^29.4.15",
     "ts-node-dev": "^2.0.0",
-    "typescript": "^5.1.6"
+    "typescript": "^5.1.6",
+    "yaml": "^2.9.1"
   }
 }

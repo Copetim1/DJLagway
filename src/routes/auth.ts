@@ -15,6 +15,9 @@ router.post('/register', async(req, res) =>{
     if(!email || !username || !password){
       return res.status(400).json({ error: 'Email, username, and password are required' });
     }
+    if(typeof email !== 'string' || typeof username !== 'string' || typeof password !== 'string'){
+      return res.status(400).json({ error: 'Email, username, and password must be strings' });
+    }
 
     const saltRounds = 10;
     const passwordHash = await bcrypt.hash(password, saltRounds);
@@ -49,6 +52,9 @@ router.post('/login', async(req, res) =>{
 
     if(!email || !password){
       return res.status(400).json({ error: 'Email and password are required' });
+    }
+    if(typeof email !== 'string' || typeof password !== 'string'){
+      return res.status(400).json({ error: 'Email and password must be strings' });
     }
 
     const user = await prisma.user.findUnique({ where:{ email } });
@@ -122,7 +128,11 @@ router.patch('/role', requireAuth, async (req: AuthenticatedRequest, res: Respon
     );
 
     return res.json({ user: updatedUser, token });
-  } catch (err) {
+  } catch (err: any) {
+    // P2025: the token is valid but its account has been deleted.
+    if (err?.code === 'P2025') {
+      return res.status(404).json({ error: 'User not found' });
+    }
     return res.status(500).json({ error: 'Failed to update user role' });
   }
 });
