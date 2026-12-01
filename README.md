@@ -75,12 +75,17 @@ on the mix screen.
 
 ## API routes
 
+The API is defined in [contract/openapi.yaml](contract/openapi.yaml), the contract both the
+client and the backend are built and tested against. Read
+[contract/README.md](contract/README.md) before changing an endpoint. It also covers
+running the client against a mock API with no backend or database (`npm run dev:mock`).
+
 All of these except `/auth/register`, `/auth/login` and `/tracks/starter` need an
 `Authorization: Bearer <token>` header.
 
 | Request | What it does |
 | --- | --- |
-| `POST /auth/register`, `POST /auth/login` | Create an account / sign in. Returns a JWT |
+| `POST /auth/register`, `POST /auth/login` | Create an account / sign in. Login returns a JWT |
 | `GET /auth/me` | The signed-in user, including `id` and `role` |
 | `PATCH /auth/role` | Switch role. Returns the updated user and a new token carrying the new role |
 | `GET /tracks/starter` | The starter library |
@@ -175,6 +180,11 @@ see "DJLagway Backend API is running."
 | `npm run dev` | Run the backend and client together, with auto-reload |
 | `npm run dev:server` | Run only the backend |
 | `npm run dev:client` | Run only the client |
+| `npm run dev:mock` | Run the client against a mock API generated from the contract. No backend or database needed |
+| `npm run mock:api` | Run only the mock API, on port 4010 |
+| `npm run contract:types` | Regenerate `client/src/contract.gen.ts` after changing `contract/openapi.yaml` |
+| `npm run contract:check` | Fail if `client/src/contract.gen.ts` is out of date (run in CI) |
+| `npm test` | Backend tests, including checking every response against the contract. Needs Postgres |
 | `npm run build` | Compile TypeScript to `dist/` |
 | `npm start` | Run the compiled server |
 | `npm run prisma:generate` | Regenerate the Prisma client |
