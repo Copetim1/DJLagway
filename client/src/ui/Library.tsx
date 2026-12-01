@@ -30,6 +30,8 @@ export function Library() {
   const [artist, setArtist] = useState('');
   const [uploadError, setUploadError] = useState('');
   const [progress, setProgress] = useState<number | null>(null);
+  /** Id of the track whose inline delete confirmation is open, if any. */
+  const [confirmingId, setConfirmingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!token) return;
@@ -80,6 +82,7 @@ export function Library() {
 
   async function handleDelete(track: Track) {
     if (!token) return;
+    setConfirmingId(null);
     const previous = tracks;
     // Optimistic removal; restore on failure.
     setTracks((list) => list.filter((t) => t.id !== track.id));
@@ -161,25 +164,57 @@ export function Library() {
       ) : (
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200">
           {tracks.map((track) => (
-            <li key={track.id} className="flex items-center justify-between gap-4 px-4 py-3">
-              <div className="min-w-0">
-                <p className="truncate font-medium">{track.title}</p>
-                <p className="truncate text-sm text-neutral-500">
-                  {track.artist}
-                  {track.duration ? ` · ${formatDuration(track.duration)}` : ''}
-                  {track.ownerId ? '' : ' · starter'}
-                </p>
+            <li key={track.id} className="px-4 py-3">
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{track.title}</p>
+                  <p className="truncate text-sm text-neutral-500">
+                    {track.artist}
+                    {track.duration ? ` · ${formatDuration(track.duration)}` : ''}
+                    {track.ownerId ? '' : ' · starter'}
+                  </p>
+                </div>
+                {track.ownerId ? (
+                  confirmingId !== track.id && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingId(track.id)}
+                      className="shrink-0 rounded-md border border-neutral-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+                    >
+                      Delete
+                    </button>
+                  )
+                ) : (
+                  <span className="shrink-0 text-xs text-neutral-400">read-only</span>
+                )}
               </div>
-              {track.ownerId ? (
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(track)}
-                  className="shrink-0 rounded-md border border-neutral-300 px-3 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+              {confirmingId === track.id && (
+                <div
+                  role="alertdialog"
+                  aria-label={`Delete ${track.title}`}
+                  className="mt-3 flex flex-col gap-3 rounded-md border border-red-200 bg-red-50 p-3 sm:flex-row sm:items-center sm:justify-between"
                 >
-                  Delete
-                </button>
-              ) : (
-                <span className="shrink-0 text-xs text-neutral-400">read-only</span>
+                  <p className="text-sm text-red-900">
+                    Delete this track? Mix sessions that used it will also be removed from your journal.
+                  </p>
+                  <div className="flex shrink-0 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingId(null)}
+                      autoFocus
+                      className="rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-neutral-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDelete(track)}
+                      className="rounded-md bg-red-700 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-800"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
               )}
             </li>
           ))}
